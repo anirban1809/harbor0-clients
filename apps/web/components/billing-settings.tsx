@@ -81,8 +81,13 @@ export function BillingSettings({
     setDialog(undefined);
     setError('');
     if (message) setNotice(message);
-    void cache.invalidateQueries({ queryKey: ['billing'] });
-    void cache.invalidateQueries({ queryKey: ['me'] });
+    const refresh = () => {
+      void cache.invalidateQueries({ queryKey: ['billing'] });
+      void cache.invalidateQueries({ queryKey: ['me'] });
+    };
+    refresh();
+    // Polar can return the plan from before the change for a few seconds; ask again after that.
+    setTimeout(refresh, 5000);
   };
   const act = async (key: string, work: () => Promise<unknown>, message: string) => {
     setBusy(key);
@@ -140,6 +145,9 @@ export function BillingSettings({
     payOnce,
   } = account.data;
   const seat = lifetime && !lifetime.refundedAt ? lifetime : undefined;
+  // What the storage becomes when the plan ends: pay-once storage still counts for 30 days.
+  const storageAfter = (verb: string) =>
+    `your storage ${verb} ${seat ? `your ${lifetimeSize(seat.terabytes)} of lifetime storage` : freeStorage}${payOnce?.countedTerabytes ? `, and your ${payOnce.countedTerabytes} TB of pay-once storage counts for 30 more days` : ''}`;
   const live = sub && sub.status !== 'canceled' && !sub.endedAt;
   // A change waiting for renewal sets what the next payment is.
   const pendingOption = sub?.pendingChange
@@ -239,7 +247,7 @@ export function BillingSettings({
             <dt>{sub.cancelAtPeriodEnd ? 'Plan ends' : 'Next payment'}</dt>
             <dd>
               {sub.cancelAtPeriodEnd
-                ? `${day(sub.currentPeriodEnd)} — it won’t renew, and your storage returns to ${seat ? `your ${lifetimeSize(seat.terabytes)} of lifetime storage` : freeStorage}.`
+                ? `${day(sub.currentPeriodEnd)} — it won’t renew, and ${storageAfter('returns to')}.`
                 : `${day(sub.currentPeriodEnd)} · ${money(nextAmount, sub.currency)} plus tax${sub.pendingChange && !repriced ? ` for ${sub.pendingChange.name}` : ''}`}
             </dd>
             <dt>Customer since</dt>
@@ -396,6 +404,7 @@ export function BillingSettings({
           onCancelled={changed}
           subscription={sub}
           freeStorage={freeStorage}
+          storageAfter={storageAfter('goes back to')}
           freeBytes={freeBytes}
           usedBytes={usedBytes}
         />

@@ -237,6 +237,7 @@ export function CancelPlanDialog({
   onCancelled,
   subscription,
   freeStorage,
+  storageAfter,
   freeBytes,
   usedBytes,
 }: {
@@ -246,6 +247,8 @@ export function CancelPlanDialog({
   onCancelled: (message: string) => void;
   subscription: Subscription;
   freeStorage: string;
+  /** What the storage becomes when the plan ends ("your storage goes back to 10 GB…"). */
+  storageAfter: string;
   freeBytes: number;
   usedBytes: number;
 }) {
@@ -274,7 +277,7 @@ export function CancelPlanDialog({
       open={open}
       onOpenChange={(value) => !value && !busy && onClose()}
       title="Cancel your plan?"
-      description={`You keep ${subscription.name} until ${ends} and won’t be charged again. After that your storage goes back to ${freeStorage}.`}
+      description={`You keep ${subscription.name} until ${ends} and won’t be charged again. After that ${storageAfter}.`}
     >
       <form
         className="form"
