@@ -13,6 +13,7 @@ import {
   type BillingAccount,
   type Subscription,
 } from '../lib/billing';
+import { useFeatureFlag } from '../lib/feature-flags';
 import { Alert } from './ui/alert';
 import { Button } from './ui/button';
 import { Card } from './ui/card';
@@ -29,20 +30,22 @@ export function useBillingAccount(api: ApiClient, enabled = true) {
 }
 
 /**
- * Add-ons on the Storage page: 100 GB at a time on an annual or 3-year plan, renewing with it.
- * The website's `?addOn=100gb` opens the dialog.
+ * Add-ons on the Storage page, behind the `add-ons` flag: 100 GB at a time on an annual or 3-year
+ * plan, renewing with it. The website's `?addOn=100gb` opens the dialog.
  */
 export function AddOnsCard({ api }: { api: ApiClient }) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const account = useBillingAccount(api);
+  const enabled = useFeatureFlag('add-ons');
+  const account = useBillingAccount(api, enabled);
   const plans = useQuery({
     queryKey: ['billing', 'plans'],
     queryFn: () =>
       api.request('/v1/billing/plans') as Promise<{
         addOn?: { amounts: { year: number; '3year': number } };
       }>,
+    enabled,
   });
   const [open, setOpen] = useState(false);
   const [notice, setNotice] = useState('');
@@ -53,15 +56,15 @@ export function AddOnsCard({ api }: { api: ApiClient }) {
 
   // From the website's pricing page: open the dialog, or say why add-ons can't be bought yet.
   useEffect(() => {
-    if (!searchParams.get('addOn') || handled.current || !account.data) return;
+    if (!enabled || !searchParams.get('addOn') || handled.current || !account.data) return;
     handled.current = true;
     router.replace(pathname);
     if (live && addOns.available) setOpen(true);
     else if (!live)
       setNotice('Add-ons go with an annual or 3-year plan. Choose a plan below first.');
-  }, [searchParams, account.data]);
+  }, [enabled, searchParams, account.data]);
 
-  if (!account.data?.available) return null;
+  if (!enabled || !account.data?.available) return null;
   const prices = plans.data?.addOn?.amounts;
   const description = !live
     ? `Add storage 100 GB at a time to an annual or 3-year plan${prices ? `, for ${money(prices.year)} a year or ${money(prices['3year'])} for three years` : ''}. Add-ons renew with your plan, and the first payment covers only the time until it renews.`
@@ -72,23 +75,22 @@ export function AddOnsCard({ api }: { api: ApiClient }) {
         : `Add storage 100 GB at a time for ${money(addOns.amountPerBlock)} / ${per(sub.interval)} each. Add-ons renew with your plan, and the first payment covers only the time until ${day(sub.currentPeriodEnd)}.`;
   return (
     <Card
-      className="panel add-ons-card"
+      className="panel add-ons-card storage-option"
       title="Add-on storage"
       description={description}
-      action={
-        live &&
-        addOns.available && (
-          <Button variant="outline" onClick={() => setOpen(true)}>
-            <Plus aria-hidden="true" />
-            {addOns.blocks ? 'Change add-ons' : 'Add storage'}
-          </Button>
-        )
-      }
     >
       {notice && (
         <Alert tone="success" onDismiss={() => setNotice('')}>
           {notice}
         </Alert>
+      )}
+      {live && addOns.available && (
+        <div className="storage-option-actions">
+          <Button variant="outline" onClick={() => setOpen(true)}>
+            <Plus aria-hidden="true" />
+            {addOns.blocks ? 'Change add-ons' : 'Add storage'}
+          </Button>
+        </div>
       )}
       {open && live && (
         <AddOnsDialog

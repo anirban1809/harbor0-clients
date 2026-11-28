@@ -609,10 +609,37 @@
 /* Storage ----------------------------------------------------------------- */
 .storage-page {
   display: grid;
-  grid-template-columns: minmax(0, 1.6fr) minmax(240px, 1fr);
-  align-items: start;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
   max-width: 1040px;
+}
+/* Full-width rows: the meter on top, lifetime storage and the audit below the plan. */
+.storage-page > .capacity,
+.storage-page > .lifetime-card,
+.storage-page > .storage-audit,
+.storage-page > .storage-wide {
+  grid-column: 1 / -1;
+}
+/* Choosing a plan: the list takes two columns, with the ways to add storage stacked beside it. */
+.storage-page > .billing-plans[data-choosing] {
+  grid-column: span 2;
+  grid-row: span 2;
+}
+/* The plan, add-ons and pay-once storage: cards of one height, each with its button at the foot. */
+.storage-option {
+  display: flex;
+  flex-direction: column;
+}
+/* A card with nothing under its header ends with it. */
+.storage-page .card-header:last-child {
+  margin-bottom: 0;
+}
+.storage-option-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 4px;
 }
 .capacity {
   display: grid;
@@ -1620,6 +1647,10 @@
 @media (max-width: 1100px) {
   .storage-page {
     grid-template-columns: 1fr;
+  }
+  .storage-page > .billing-plans[data-choosing] {
+    grid-column: auto;
+    grid-row: auto;
   }
 }
 @media (max-width: 760px) {

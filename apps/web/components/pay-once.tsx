@@ -96,19 +96,13 @@ export function PayOnceCard({ api }: { api: ApiClient }) {
   const canBuy = offer.data.checkoutAvailable && offer.data.terabytesLeft > 0;
   return (
     <Card
-      className="panel pay-once-card"
+      className="panel pay-once-card storage-option"
       title="Pay-once storage"
       description={status(offer.data)}
       action={
-        canBuy ? (
-          <Button variant="outline" onClick={() => setOpen(true)}>
-            <Plus aria-hidden="true" />
-            Add storage
-          </Button>
-        ) : (
-          offer.data.countedTerabytes > 0 && (
-            <Badge tone="success">{offer.data.countedTerabytes} TB</Badge>
-          )
+        !canBuy &&
+        offer.data.countedTerabytes > 0 && (
+          <Badge tone="success">{offer.data.countedTerabytes} TB</Badge>
         )
       }
     >
@@ -122,6 +116,14 @@ export function PayOnceCard({ api }: { api: ApiClient }) {
           Your plan holds {offer.data.maxTerabytes} TB of pay-once storage, all bought.
           {offer.data.maxTerabytes < offer.data.accountMaxTerabytes && ' A bigger plan holds more.'}
         </p>
+      )}
+      {canBuy && (
+        <div className="storage-option-actions">
+          <Button variant="outline" onClick={() => setOpen(true)}>
+            <Plus aria-hidden="true" />
+            Add storage
+          </Button>
+        </div>
       )}
       {open && <PayOnceDialog api={api} offer={offer.data} onClose={() => setOpen(false)} />}
     </Card>

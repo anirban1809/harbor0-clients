@@ -22,8 +22,6 @@ type Plan = {
   /** The first payment's price while a sale is on; the plan renews at priceMinorUnits. */
   salePriceMinorUnits?: number | null;
   billingPeriod: 'MONTH' | 'YEAR' | 'THREE_YEARS';
-  /** More than 1 when the plan stacks; the price is per block. */
-  maxUnits?: number;
 };
 const PERIODS: Record<Interval, Plan['billingPeriod']> = { year: 'YEAR', '3year': 'THREE_YEARS' };
 /** The website links with `interval=3year` or `interval=year`; anything else is a year. */
@@ -95,13 +93,13 @@ export function BillingPlans({ api }: { api: ApiClient }) {
   const current = useBillingSubscription(api);
   const started = useRef(false);
 
-  const checkout = async (planId: string, period: Interval, units = 1) => {
+  const checkout = async (planId: string, period: Interval) => {
     setBusy(planId);
     setError('');
     try {
       const { checkoutUrl } = await api.request('/v1/billing/checkout', {
         method: 'POST',
-        body: { planId, interval: period, units },
+        body: { planId, interval: period },
       });
       window.location.assign(checkoutUrl);
     } catch (e) {
@@ -141,9 +139,7 @@ export function BillingPlans({ api }: { api: ApiClient }) {
     if (current.data.planId !== 'free')
       setError('You already have a plan. Change it from Settings → Billing.');
     else if (plans.data.items.some((p) => p.id === planId)) {
-      const max = plans.data.items.find((p) => p.id === planId)?.maxUnits ?? 1;
-      const units = Math.min(max, Math.max(1, Math.floor(Number(searchParams.get('units')) || 1)));
-      void checkout(planId, linkedInterval(searchParams.get('interval')), units);
+      void checkout(planId, linkedInterval(searchParams.get('interval')));
     }
   }, [searchParams, plans.data, current.data]);
 
@@ -157,7 +153,9 @@ export function BillingPlans({ api }: { api: ApiClient }) {
   return (
     <>
       <Card
-        className="panel billing-plans"
+        className="panel billing-plans storage-option"
+        // Choosing a plan: the list takes more room than the cards beside it.
+        data-choosing={active ? undefined : ''}
         title={active ? 'Your plan' : 'Get more storage'}
         description={
           active && sub
@@ -174,12 +172,7 @@ export function BillingPlans({ api }: { api: ApiClient }) {
                 : 'Every plan gets every feature. Plans differ only in storage.'
         }
         action={
-          active ? (
-            <Button variant="outline" onClick={() => router.push('/settings?tab=billing')}>
-              <Receipt aria-hidden="true" />
-              Billing & invoices
-            </Button>
-          ) : (
+          !active && (
             <Segmented
               label="Billing period"
               value={interval}
@@ -213,8 +206,6 @@ export function BillingPlans({ api }: { api: ApiClient }) {
                   )}
                   {plan.salePriceMinorUnits == null && usd.format(plan.priceMinorUnits / 100)} /{' '}
                   {per(interval)}
-                  {(plan.maxUnits ?? 1) > 1 &&
-                    ` · stacks up to ${plan.maxUnits} × (${((plan.storageBytes * plan.maxUnits!) / 1e12).toLocaleString()} TB)`}
                 </span>
                 <Button
                   size="sm"
@@ -226,6 +217,14 @@ export function BillingPlans({ api }: { api: ApiClient }) {
                 </Button>
               </div>
             ))}
+          </div>
+        )}
+        {active && (
+          <div className="storage-option-actions">
+            <Button variant="outline" onClick={() => router.push('/settings?tab=billing')}>
+              <Receipt aria-hidden="true" />
+              Billing & invoices
+            </Button>
           </div>
         )}
       </Card>

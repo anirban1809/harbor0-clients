@@ -25,7 +25,7 @@ export function StorageAudit({ api }: { api: ApiClient }) {
   };
   return (
     <Card
-      className="panel"
+      className="panel storage-audit"
       title="Storage audit"
       description="Download a spreadsheet of every file version counted toward your storage — My Drive, backups and synced folders from all your devices, trash, and version history."
       action={

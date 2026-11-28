@@ -2201,19 +2201,19 @@ function Workspace() {
                   retained for sent transfers. Permanently deleting unused files frees up space.
                 </p>
               </Card>
-              <StorageAudit api={api} />
-              <LifetimeCard api={api} />
               {billingOn ? (
                 <BillingPlans api={api} />
               ) : (
                 <Card
-                  className="panel"
+                  className="panel storage-wide"
                   title="Plan features"
                   description="Backup, sync, file sharing, and transfers are included in the free plan."
                 >
                   <Alert role="none">Additional storage purchases are not available yet.</Alert>
                 </Card>
               )}
+              <LifetimeCard api={api} />
+              <StorageAudit api={api} />
             </div>
           )}
           {section === 'Notifications' && !searching && (
