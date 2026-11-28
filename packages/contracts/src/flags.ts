@@ -114,13 +114,6 @@ export const featureFlags = {
       CLOSED: 'Closed a support request',
     },
   },
-  'add-ons': {
-    description:
-      'Add storage 100 GB at a time to an annual or 3-year plan ($7 a year, $17 for three years), renewing with the plan. Add-ons already bought stay and renew if the flag goes off.',
-    usage: {
-      CHANGED: 'Changed add-on storage',
-    },
-  },
   'checkout-nudge': {
     description:
       'One reminder email an hour after an account’s first checkout, if it hasn’t paid (5 minutes for test accounts). Reminders already scheduled are dropped if the flag goes off.',

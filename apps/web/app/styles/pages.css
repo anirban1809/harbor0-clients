@@ -620,12 +620,11 @@
 .storage-page > .storage-wide {
   grid-column: 1 / -1;
 }
-/* Choosing a plan: the list takes two columns, with the ways to add storage stacked beside it. */
-.storage-page > .billing-plans[data-choosing] {
+/* The plan, or the list to choose one from, takes two columns, with pay-once storage beside it. */
+.storage-page > .billing-plans {
   grid-column: span 2;
-  grid-row: span 2;
 }
-/* The plan, add-ons and pay-once storage: cards of one height, each with its button at the foot. */
+/* The plan and pay-once storage: cards of one height, each with its button at the foot. */
 .storage-option {
   display: flex;
   flex-direction: column;
@@ -1648,9 +1647,8 @@
   .storage-page {
     grid-template-columns: 1fr;
   }
-  .storage-page > .billing-plans[data-choosing] {
+  .storage-page > .billing-plans {
     grid-column: auto;
-    grid-row: auto;
   }
 }
 @media (max-width: 760px) {

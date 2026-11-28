@@ -3042,25 +3042,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Move to another plan, keeping add-ons: more space now (prorated), less space or a shorter billing period at renewal */
+        /** Move to another plan or number of blocks: more space now (prorated), less space or a shorter billing period at renewal */
         post: operations["post__v1_billing_change"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/billing/add-ons": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Set the plan's 100 GB add-ons: more now (prorated to the renewal date), fewer at renewal */
-        post: operations["post__v1_billing_add_ons"];
         delete?: never;
         options?: never;
         head?: never;
@@ -39856,6 +39839,7 @@ export interface operations {
                             currency: string;
                             /** @enum {string} */
                             billingPeriod: "MONTH" | "YEAR" | "THREE_YEARS";
+                            maxUnits?: number;
                             payOnceMaxTerabytes?: number;
                         }[];
                         payOnce: {
@@ -39863,14 +39847,6 @@ export interface operations {
                             accountMaxTerabytes: number;
                             graceDays: number;
                             available: boolean;
-                        };
-                        addOn: {
-                            blockBytes: number;
-                            amounts: {
-                                year: number;
-                                "3year": number;
-                            };
-                            maxBlocks: number;
                         };
                         checkoutAvailable: boolean;
                         sale: {
@@ -40046,7 +40022,6 @@ export interface operations {
                         planId: string;
                         subscription?: {
                             units: number;
-                            addOns: number;
                             /** @enum {string} */
                             interval: "month" | "year" | "3year";
                             status: string;
@@ -40233,8 +40208,7 @@ export interface operations {
                     planId: "200gb" | "500gb" | "2tb" | "5tb";
                     /** @enum {string} */
                     interval: "year" | "3year";
-                    /** @constant */
-                    units?: 1;
+                    units?: number;
                 };
             };
         };
@@ -41268,8 +41242,7 @@ export interface operations {
                     planId: "200gb" | "500gb" | "2tb" | "5tb";
                     /** @enum {string} */
                     interval: "year" | "3year";
-                    /** @constant */
-                    units?: 1;
+                    units?: number;
                 };
             };
         };
@@ -41284,180 +41257,6 @@ export interface operations {
                         /** @enum {string} */
                         applies: "now" | "renewal" | "kept";
                         planId: string;
-                    };
-                };
-            };
-            /** @description Error */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        error: {
-                            code: string;
-                            message: string;
-                            requestId: string;
-                            details?: unknown;
-                        };
-                    };
-                };
-            };
-            /** @description Error */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        error: {
-                            code: string;
-                            message: string;
-                            requestId: string;
-                            details?: unknown;
-                        };
-                    };
-                };
-            };
-            /** @description Error */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        error: {
-                            code: string;
-                            message: string;
-                            requestId: string;
-                            details?: unknown;
-                        };
-                    };
-                };
-            };
-            /** @description Error */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        error: {
-                            code: string;
-                            message: string;
-                            requestId: string;
-                            details?: unknown;
-                        };
-                    };
-                };
-            };
-            /** @description Error */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        error: {
-                            code: string;
-                            message: string;
-                            requestId: string;
-                            details?: unknown;
-                        };
-                    };
-                };
-            };
-            /** @description Error */
-            410: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        error: {
-                            code: string;
-                            message: string;
-                            requestId: string;
-                            details?: unknown;
-                        };
-                    };
-                };
-            };
-            /** @description Error */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        error: {
-                            code: string;
-                            message: string;
-                            requestId: string;
-                            details?: unknown;
-                        };
-                    };
-                };
-            };
-            /** @description Error */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        error: {
-                            code: string;
-                            message: string;
-                            requestId: string;
-                            details?: unknown;
-                        };
-                    };
-                };
-            };
-            /** @description Error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        error: {
-                            code: string;
-                            message: string;
-                            requestId: string;
-                            details?: unknown;
-                        };
-                    };
-                };
-            };
-        };
-    };
-    post__v1_billing_add_ons: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    blocks: number;
-                };
-            };
-        };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        /** @enum {string} */
-                        applies: "now" | "renewal" | "kept";
-                        blocks: number;
                     };
                 };
             };
