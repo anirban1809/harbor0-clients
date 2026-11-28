@@ -55,4 +55,14 @@ describe('devices on the Backups and Sync pages', () => {
     expect(loginDestination('/backups?device=all')).toBe('/drive?place=backups');
     expect(loginDestination('/sync')).toBe('/sync');
   });
+
+  it('keeps the pricing page’s checkout links through sign-in', () => {
+    expect(loginDestination('/storage?plan=500gb&interval=3year')).toBe(
+      '/storage?plan=500gb&interval=3year',
+    );
+    expect(loginDestination('/storage?plan=2tb&interval=month')).toBe(
+      '/storage?plan=2tb&interval=year',
+    );
+    expect(loginDestination('/storage?payOnce=1')).toBe('/storage?payOnce=1');
+  });
 });

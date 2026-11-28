@@ -99,7 +99,8 @@ export function loginDestination(path: string | null): string {
   // The website's pricing page opens checkout for a plan once people sign in.
   const plan = params.get('plan');
   if (route === '/storage' && plan && /^\w{1,16}$/.test(plan))
-    return `/storage?${new URLSearchParams({ plan, interval: params.get('interval') === 'month' ? 'month' : 'year' })}`;
+    return `/storage?${new URLSearchParams({ plan, interval: params.get('interval') === '3year' ? '3year' : 'year' })}`;
+  if (route === '/storage' && params.get('payOnce') === '1') return '/storage?payOnce=1';
   if (route === '/settings' && params.get('tab') === 'billing') return '/settings?tab=billing';
   // Support emails link to one request.
   const ticket = params.get('id');
