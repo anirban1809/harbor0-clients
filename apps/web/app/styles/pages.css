@@ -2039,7 +2039,8 @@
   font-size: var(--text-sm);
 }
 
-.lifetime-terms {
+.lifetime-terms,
+.pay-once-terms {
   margin: 0;
   padding-left: 18px;
   display: grid;

@@ -1,5 +1,12 @@
 /** What `GET /v1/billing/account` returns; amounts are in minor units (cents). */
-export type Interval = 'month' | 'year';
+/** Plans are sold for a year or three; `month` is left only on subscriptions from before. */
+export type Interval = 'month' | 'year' | '3year';
+/** "year", "3 years", "month": what a price is per. */
+export const per = (interval: Interval) =>
+  interval === '3year' ? '3 years' : interval === 'year' ? 'year' : 'month';
+/** "yearly", "every 3 years", "monthly". */
+export const billed = (interval: Interval) =>
+  interval === '3year' ? 'every 3 years' : interval === 'year' ? 'yearly' : 'monthly';
 export type Payment = {
   id: string;
   createdAt: string;
@@ -36,6 +43,8 @@ export type Subscription = {
     units: number;
     interval: Interval;
     name: string;
+    /** What the plan renews at, before tax. */
+    amount?: number;
     appliesAt: string;
   } | null;
 };
@@ -79,10 +88,24 @@ export type LifetimeSeat = {
   purchasedAt: string;
   refundedAt: string | null;
 };
+/** Pay-once storage: TB bought once, counted while an annual or 3-year plan is active. */
+export type PayOnceSummary = {
+  /** TB bought and not refunded. */
+  terabytes: number;
+  /** TB counted in the storage now: up to what the plan holds, while it or its grace lasts. */
+  countedTerabytes: number;
+  /** The most the annual or 3-year plan holds; null without one. */
+  maxTerabytes: number | null;
+  /** TB the account can buy now. */
+  terabytesLeft: number;
+  /** Once the plan has ended: when the storage stops counting. */
+  graceEndsAt: string | null;
+};
 export type BillingAccount = {
   available: boolean;
   subscription: Subscription | null;
   lifetime?: LifetimeSeat | null;
+  payOnce?: PayOnceSummary;
   customer: {
     name: string | null;
     email: string;

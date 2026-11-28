@@ -4,9 +4,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowUpDown, Download, HardDrive, Plus, RotateCcw, XCircle } from 'lucide-react';
 import type { ApiClient } from '@harbor/api-client';
 import {
+  billed,
   day,
   lifetimeSize,
   money,
+  per as perPeriod,
   samePlan,
   type BillingAccount,
   type Payment,
@@ -16,6 +18,7 @@ import { PaymentMethods } from './billing-cards';
 import { BillingDetails } from './billing-details';
 import { CancelPlanDialog, ChangePlanDialog } from './billing-plan-dialogs';
 import { LifetimeSeatCard } from './lifetime-deal';
+import { PayOnceSummaryCard } from './pay-once';
 import { LoadError } from './empty-state';
 import { ContentSkeleton } from './loading-states';
 import { Alert } from './ui/alert';
@@ -134,6 +137,7 @@ export function BillingSettings({
     changes = [],
     available,
     lifetime,
+    payOnce,
   } = account.data;
   const seat = lifetime && !lifetime.refundedAt ? lifetime : undefined;
   const live = sub && sub.status !== 'canceled' && !sub.endedAt;
@@ -141,13 +145,17 @@ export function BillingSettings({
   const pendingOption = sub?.pendingChange
     ? changes.find((option) => samePlan(option, sub.pendingChange!))
     : undefined;
-  const nextAmount = pendingOption?.amount ?? sub?.amount ?? 0;
+  const nextAmount = sub?.pendingChange?.amount ?? pendingOption?.amount ?? sub?.amount ?? 0;
+  // The same plan waiting for renewal: a plan bought at an older price renews at today's.
+  const repriced =
+    !!sub?.pendingChange &&
+    samePlan(sub.pendingChange, { planId: sub.planId, interval: sub.interval, units: sub.units });
   // On a plan that stacks, one more block of it, while the plan allows more.
   const addBlock = sub
     ? changes.find((option) => samePlan(option, { ...sub, units: sub.units + 1 }))
     : undefined;
   const [statusLabel, statusTone] = sub ? planStatus(sub) : ['Free', 'accent' as BadgeTone];
-  const per = sub?.interval === 'year' ? 'year' : 'month';
+  const per = sub ? perPeriod(sub.interval) : 'month';
   return (
     <>
       {notice && (
@@ -157,6 +165,7 @@ export function BillingSettings({
       )}
       {error && <Alert tone="error">{error}</Alert>}
       {lifetime && <LifetimeSeatCard seat={lifetime} />}
+      {!!payOnce?.terabytes && <PayOnceSummaryCard payOnce={payOnce} />}
       <Card
         className="panel billing-plan"
         title={live ? `${sub.name} plan` : seat ? 'Plan' : 'Free plan'}
@@ -179,7 +188,13 @@ export function BillingSettings({
             default to keep your plan.
           </Alert>
         )}
-        {live && sub.pendingChange && (
+        {live && sub.pendingChange && repriced && (
+          <Alert tone="info">
+            On {day(sub.pendingChange.appliesAt)} your plan renews at today’s price,{' '}
+            {money(nextAmount, sub.currency)} / {per}. Nothing changes before then.
+          </Alert>
+        )}
+        {live && sub.pendingChange && !repriced && (
           <Alert
             tone="info"
             action={
@@ -205,7 +220,7 @@ export function BillingSettings({
           >
             You’re moving to {sub.pendingChange.name}
             {sub.pendingChange.interval !== sub.interval &&
-              ` billed ${sub.pendingChange.interval === 'year' ? 'yearly' : 'monthly'}`}{' '}
+              ` billed ${billed(sub.pendingChange.interval)}`}{' '}
             on {day(sub.pendingChange.appliesAt)}.
           </Alert>
         )}
@@ -225,7 +240,7 @@ export function BillingSettings({
             <dd>
               {sub.cancelAtPeriodEnd
                 ? `${day(sub.currentPeriodEnd)} — it won’t renew, and your storage returns to ${seat ? `your ${lifetimeSize(seat.terabytes)} of lifetime storage` : freeStorage}.`
-                : `${day(sub.currentPeriodEnd)} · ${money(nextAmount, sub.currency)} plus tax${sub.pendingChange ? ` for ${sub.pendingChange.name}` : ''}`}
+                : `${day(sub.currentPeriodEnd)} · ${money(nextAmount, sub.currency)} plus tax${sub.pendingChange && !repriced ? ` for ${sub.pendingChange.name}` : ''}`}
             </dd>
             <dt>Customer since</dt>
             <dd>{day(sub.startedAt)}</dd>

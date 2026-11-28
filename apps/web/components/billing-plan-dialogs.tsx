@@ -4,6 +4,7 @@ import type { ApiClient } from '@harbor/api-client';
 import {
   day,
   money,
+  per,
   samePlan,
   type Interval,
   type PlanOption,
@@ -44,7 +45,10 @@ export function ChangePlanDialog({
   /** Opens with this choice made, e.g. one more block of the current plan. */
   start?: PlanOption;
 }) {
-  const [interval, setPeriod] = useState<Interval>(start?.interval ?? subscription.interval);
+  // Monthly plans aren't sold any more: a monthly subscriber chooses from yearly ones.
+  const [interval, setPeriod] = useState<Interval>(
+    start?.interval ?? (subscription.interval === 'month' ? 'year' : subscription.interval),
+  );
   const [chosen, setChosen] = useState<PlanOption | undefined>(start);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -60,7 +64,10 @@ export function ChangePlanDialog({
 
   const describe = (option: PlanOption) => {
     if (option.kind === 'current')
-      return pending ? `Keep it instead of moving to ${pending.name}` : 'Your plan';
+      // A pending change to the same plan is its renewal at today's price.
+      return pending && !isPending(option)
+        ? `Keep it instead of moving to ${pending.name}`
+        : 'Your plan';
     if (option.kind === 'unavailable') return option.reason ?? 'Not available';
     if (option.storageBytes < usedBytes) return `You’re storing ${gb(usedBytes)}`;
     if (option.kind === 'now')
@@ -114,7 +121,7 @@ export function ChangePlanDialog({
       open={open}
       onOpenChange={(value) => !value && !busy && onClose()}
       title="Change plan"
-      description="More space starts right away and you pay only the difference for the rest of this period. A smaller plan, fewer blocks or monthly billing start when your current period ends. 2 TB and 5 TB stack: add blocks now or any time later."
+      description="More space starts right away and you pay only the difference for the rest of this period. A smaller plan, fewer blocks or paying every year instead of every three start when your current period ends. 2 TB and 5 TB stack: add blocks now or any time later."
     >
       <div className="form">
         {error && <Alert tone="error">{error}</Alert>}
@@ -126,8 +133,8 @@ export function ChangePlanDialog({
             setChosen(undefined);
           }}
           options={[
-            { value: 'month', label: 'Monthly' },
-            { value: 'year', label: 'Annual' },
+            { value: 'year', label: '1 year' },
+            { value: '3year', label: '3 years' },
           ]}
         />
         <fieldset className="choice-list plan-choices">
@@ -151,7 +158,7 @@ export function ChangePlanDialog({
                 />
                 <span>
                   <strong>
-                    {option.name} · {money(option.amount)} / {option.interval}
+                    {option.name} · {money(option.amount)} / {per(option.interval)}
                     {option.kind === 'current' && <Badge tone="accent">Current</Badge>}
                     {isPending(option) && pending && (
                       <Badge tone="warning">From {day(pending.appliesAt)}</Badge>
@@ -170,7 +177,7 @@ export function ChangePlanDialog({
                       {blocks.map((block) => (
                         <option key={block.units} value={block.units} disabled={!selectable(block)}>
                           {block.units} × {row.name} = {block.storageBytes / 1e12} TB ·{' '}
-                          {money(block.amount)} / {block.interval}
+                          {money(block.amount)} / {per(block.interval)}
                         </option>
                       ))}
                     </Select>
