@@ -2180,7 +2180,7 @@ function Workspace() {
             <div className="storage-page">
               <Card className="panel capacity">
                 <Badge tone="accent">
-                  {planLabel(billing.data?.planId, billing.data?.lifetime)}
+                  {planLabel(billing.data?.planId)}
                 </Badge>
                 <p className="storage-amount">
                   <strong>{bytes(usage.usedBytes)}</strong>

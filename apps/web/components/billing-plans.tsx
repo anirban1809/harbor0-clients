@@ -4,7 +4,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Receipt } from 'lucide-react';
 import type { ApiClient } from '@harbor/api-client';
-import { billed, lifetimeSize, per, type PayOnceSummary } from '../lib/billing';
+import { billed, per, type PayOnceSummary } from '../lib/billing';
 import { PayOnceCard } from './pay-once';
 import { Alert } from './ui/alert';
 import { Button } from './ui/button';
@@ -62,17 +62,11 @@ export function useBillingSubscription(api: ApiClient, enabled = true) {
   });
 }
 
-/** The badge on the storage meter: "Free plan", "500 GB plan", "500 GB plan + 2 TB lifetime". */
-export const planLabel = (planId = 'free', lifetime?: { terabytes: number } | null) => {
-  const plan =
-    planId === 'free'
-      ? 'Free plan'
-      : `${planId.replace(/(\d+)(gb|tb)/i, (_, n, u) => `${n} ${u.toUpperCase()}`)} plan`;
-  if (!lifetime) return plan;
-  return planId === 'free'
-    ? `${lifetimeSize(lifetime.terabytes)} lifetime`
-    : `${plan} + ${lifetimeSize(lifetime.terabytes)} lifetime`;
-};
+/** The badge on the storage meter: "Free plan", "500 GB plan". */
+export const planLabel = (planId = 'free') =>
+  planId === 'free'
+    ? 'Free plan'
+    : `${planId.replace(/(\d+)(gb|tb)/i, (_, n, u) => `${n} ${u.toUpperCase()}`)} plan`;
 
 /**
  * Paid plans on the Storage page, for one year or three. Arriving with
