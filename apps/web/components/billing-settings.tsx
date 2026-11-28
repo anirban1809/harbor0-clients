@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowUpDown, Download, HardDrive, Plus, RotateCcw, XCircle } from 'lucide-react';
 import type { ApiClient } from '@harbor/api-client';
 import {
+  addOnSize,
   billed,
   day,
   lifetimeSize,
@@ -16,6 +17,7 @@ import {
 } from '../lib/billing';
 import { PaymentMethods } from './billing-cards';
 import { BillingDetails } from './billing-details';
+import { AddOnsDialog } from './add-ons';
 import { CancelPlanDialog, ChangePlanDialog } from './billing-plan-dialogs';
 import { LifetimeSeatCard } from './lifetime-deal';
 import { PayOnceSummaryCard } from './pay-once';
@@ -150,10 +152,7 @@ export function BillingSettings({
   const repriced =
     !!sub?.pendingChange &&
     samePlan(sub.pendingChange, { planId: sub.planId, interval: sub.interval, units: sub.units });
-  // On a plan that stacks, one more block of it, while the plan allows more.
-  const addBlock = sub
-    ? changes.find((option) => samePlan(option, { ...sub, units: sub.units + 1 }))
-    : undefined;
+  const addOns = account.data.addOns;
   const [statusLabel, statusTone] = sub ? planStatus(sub) : ['Free', 'accent' as BadgeTone];
   const per = sub ? perPeriod(sub.interval) : 'month';
   return (
@@ -228,6 +227,17 @@ export function BillingSettings({
           <dl className="details">
             <dt>Storage</dt>
             <dd>{sub.name}</dd>
+            {!!addOns?.blocks && (
+              <>
+                <dt>Add-ons</dt>
+                <dd>
+                  {addOnSize(addOns.blocks)} ·{' '}
+                  {money(addOns.amountPerBlock * addOns.blocks, sub.currency)} / {per}
+                  {addOns.pendingBlocks !== null &&
+                    ` · ${addOns.pendingBlocks ? addOnSize(addOns.pendingBlocks) : 'none'} from ${day(sub.currentPeriodEnd)}`}
+                </dd>
+              </>
+            )}
             <dt>Billing</dt>
             <dd>
               {money(sub.amount, sub.currency)} / {per}
@@ -269,10 +279,10 @@ export function BillingSettings({
             </Button>
           ) : live ? (
             <>
-              {addBlock && (
+              {addOns?.available && (
                 <Button onClick={() => setDialog('add')} disabled={!!busy}>
                   <Plus aria-hidden="true" />
-                  Add {addBlock.storageBytes / addBlock.units / 1e12} TB
+                  {addOns.blocks ? 'Change add-ons' : 'Add 100 GB blocks'}
                 </Button>
               )}
               <Button variant="outline" onClick={() => setDialog('change')} disabled={!!busy}>
@@ -376,7 +386,16 @@ export function BillingSettings({
           </DataTable>
         )}
       </Card>
-      {live && (dialog === 'change' || dialog === 'add') && (
+      {live && dialog === 'add' && addOns && (
+        <AddOnsDialog
+          api={api}
+          subscription={sub}
+          addOns={addOns}
+          onClose={() => setDialog(undefined)}
+          onChanged={changed}
+        />
+      )}
+      {live && dialog === 'change' && (
         <ChangePlanDialog
           api={api}
           open
@@ -385,7 +404,6 @@ export function BillingSettings({
           subscription={sub}
           options={changes}
           usedBytes={usedBytes}
-          start={dialog === 'add' ? addBlock : undefined}
         />
       )}
       {live && dialog === 'cancel' && (

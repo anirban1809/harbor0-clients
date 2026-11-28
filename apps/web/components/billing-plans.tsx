@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Receipt } from 'lucide-react';
 import type { ApiClient } from '@harbor/api-client';
 import { billed, per, type PayOnceSummary } from '../lib/billing';
+import { AddOnsCard } from './add-ons';
 import { PayOnceCard } from './pay-once';
 import { Alert } from './ui/alert';
 import { Button } from './ui/button';
@@ -229,6 +230,7 @@ export function BillingPlans({ api }: { api: ApiClient }) {
         )}
       </Card>
       <PayOnceCard api={api} />
+      <AddOnsCard api={api} />
     </>
   );
 }

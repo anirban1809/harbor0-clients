@@ -25,8 +25,10 @@ export type Payment = {
 };
 export type Subscription = {
   planId: string | null;
-  /** Blocks of the plan; 2 TB and 5 TB stack, so 2 × 5 TB is 10 TB. */
+  /** Blocks of the plan: more than 1 only on stacked plans bought before December 2026. */
   units: number;
+  /** 100 GB add-on blocks. */
+  addOns?: number;
   name: string;
   interval: Interval;
   status: string;
@@ -41,6 +43,7 @@ export type Subscription = {
   pendingChange: {
     planId: string;
     units: number;
+    addOns?: number;
     interval: Interval;
     name: string;
     /** What the plan renews at, before tax. */
@@ -68,6 +71,8 @@ export type PaymentMethod = {
 export type PlanOption = {
   planId: string;
   units: number;
+  /** The add-ons the plan has now, which a change keeps. */
+  addOns?: number;
   name: string;
   interval: Interval;
   storageBytes: number;
@@ -88,6 +93,22 @@ export type LifetimeSeat = {
   purchasedAt: string;
   refundedAt: string | null;
 };
+/** 100 GB add-ons on the plan's own subscription, renewing with it. */
+export type AddOns = {
+  /** Blocks the plan has now, and those it keeps at renewal when fewer are waiting. */
+  blocks: number;
+  pendingBlocks: number | null;
+  maxBlocks: number;
+  /** What a block adds to each renewal, and what one more costs now, before tax. */
+  amountPerBlock: number;
+  estimatePerBlock: number;
+  /** False for a plan bought at an older price, until it renews at today's. */
+  available: boolean;
+  availableAt: string | null;
+};
+/** "300 GB", "1.2 TB": the storage in this many 100 GB blocks. */
+export const addOnSize = (blocks: number) =>
+  blocks >= 10 ? `${(blocks / 10).toLocaleString()} TB` : `${blocks * 100} GB`;
 /** Pay-once storage: TB bought once, counted while an annual or 3-year plan is active. */
 export type PayOnceSummary = {
   /** TB bought and not refunded. */
@@ -106,6 +127,8 @@ export type BillingAccount = {
   subscription: Subscription | null;
   lifetime?: LifetimeSeat | null;
   payOnce?: PayOnceSummary;
+  /** Adding 100 GB blocks to the plan; null without an annual or 3-year plan. */
+  addOns?: AddOns | null;
   customer: {
     name: string | null;
     email: string;
@@ -119,11 +142,15 @@ export type BillingAccount = {
   changes: PlanOption[];
 };
 
-/** Whether two plan choices are the same plan, period and number of blocks. */
+/** Whether two plan choices are the same plan, period, number of blocks and add-ons. */
 export const samePlan = (
-  a: { planId: string | null; interval: Interval; units: number },
-  b: { planId: string | null; interval: Interval; units: number },
-) => a.planId === b.planId && a.interval === b.interval && a.units === b.units;
+  a: { planId: string | null; interval: Interval; units: number; addOns?: number },
+  b: { planId: string | null; interval: Interval; units: number; addOns?: number },
+) =>
+  a.planId === b.planId &&
+  a.interval === b.interval &&
+  a.units === b.units &&
+  (a.addOns ?? 0) === (b.addOns ?? 0);
 
 export const money = (minor: number, currency = 'USD') =>
   new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(minor / 100);
