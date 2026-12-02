@@ -8,6 +8,7 @@
 //                                           (then 0.1.9-test.2, …); takes minor, major or x.y.z too
 //   npm run release:desktop -- --test --linux  a test build that also has the Linux packages
 //   npm run release:desktop -- --no-windows  leave Windows out: its apps and download stay as they are
+//   npm run release:desktop -- --test --no-mac  a test build for Windows (and Linux) only
 //
 // Releases always have Linux packages, built in Docker: AppImage, deb and rpm for x64, and AppImage
 // and deb for arm64. Linux apps don't update themselves; people install new versions by hand.
@@ -42,6 +43,10 @@ const testBuild = args.includes('--test');
 const linux = !testBuild || args.includes('--linux');
 // Windows apps find no installer for their platform in the feed, so they stay on their version.
 const windows = !args.includes('--no-windows');
+// Only for test builds: a release always has a Mac app, as the landing site links to one.
+const mac = !args.includes('--no-mac');
+if (!mac && !testBuild) throw new Error('--no-mac is for test builds only.');
+if (!mac && !windows && !linux) throw new Error('Nothing to build.');
 const bump = args.find((arg) => !arg.startsWith('--')) ?? 'patch';
 // The notarytool keychain profile electron-builder notarizes the Mac app with. Create it once with
 // `xcrun notarytool store-credentials harbor0-notary --key <AuthKey.p8> --key-id … --issuer …`.
@@ -256,13 +261,17 @@ async function setVersion(directory: string) {
 
 // --- Build from a clean worktree of HEAD ------------------------------------------------------
 const targets = [
-  {
-    key: 'mac',
-    platform: 'macOS',
-    architecture: 'arm64',
-    name: `harbor0-${version}-mac-arm64.dmg`,
-    build: ['--mac', 'dmg', '--arm64'],
-  },
+  ...(mac
+    ? [
+        {
+          key: 'mac',
+          platform: 'macOS',
+          architecture: 'arm64',
+          name: `harbor0-${version}-mac-arm64.dmg`,
+          build: ['--mac', 'dmg', '--arm64'],
+        },
+      ]
+    : []),
   ...(windows
     ? [
         {
