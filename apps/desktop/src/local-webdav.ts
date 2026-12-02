@@ -39,16 +39,25 @@ export async function webdavSecrets(userId: string) {
 /** Where Finder mounts the server; the folder's name is the drive's name. */
 export const webdavMountPoint = () => path.join(app.getPath('userData'), 'WebDAV', 'harbor0');
 
-export type WebdavSettings = { enabled: boolean; port: number };
+export type WebdavSettings = {
+  enabled: boolean;
+  port: number;
+  /** Connected in Finder or File Explorer when the app last closed, so it connects again. */
+  drive: boolean;
+};
+export const parseWebdavSettings = (saved: unknown): WebdavSettings => {
+  const value = (saved ?? {}) as Partial<Record<keyof WebdavSettings, unknown>>;
+  return {
+    enabled: value.enabled === true,
+    port: validPort(value.port) ? value.port : DEFAULT_WEBDAV_PORT,
+    drive: value.drive === true,
+  };
+};
 export async function readWebdavSettings(): Promise<WebdavSettings> {
   try {
-    const saved = JSON.parse(await readFile(settingsFile(), 'utf8'));
-    return {
-      enabled: saved.enabled === true,
-      port: validPort(saved.port) ? saved.port : DEFAULT_WEBDAV_PORT,
-    };
+    return parseWebdavSettings(JSON.parse(await readFile(settingsFile(), 'utf8')));
   } catch {
-    return { enabled: false, port: DEFAULT_WEBDAV_PORT };
+    return parseWebdavSettings(undefined);
   }
 }
 export const writeWebdavSettings = (settings: WebdavSettings) =>

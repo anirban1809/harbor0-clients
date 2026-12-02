@@ -118,6 +118,7 @@ import { Card } from '../../web/components/ui/card';
 import { WebdavPanel } from './webdav-panel';
 import { Checkbox } from '../../web/components/ui/checkbox';
 import { TrayOnlySetting } from './tray-only-setting';
+import { LoginItemSetting } from './login-item-setting';
 import { BackupSetting } from './backup-setting';
 import { Field } from '../../web/components/ui/field';
 import { RecipientPicker, type RecipientKind } from '../../web/components/recipient-picker';
@@ -2180,6 +2181,7 @@ function App() {
                   {status.notificationError && (
                     <Alert tone="error">Notifications failed: {status.notificationError}</Alert>
                   )}
+                  <LoginItemSetting />
                   <TrayOnlySetting />
                   <BackupSetting />
                   <div className="settings-actions">

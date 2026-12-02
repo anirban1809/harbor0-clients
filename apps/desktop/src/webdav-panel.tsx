@@ -87,7 +87,7 @@ export function WebdavPanel() {
           </dl>
           <p className="card-description">
             {state.mount !== undefined
-              ? `Open in ${app} connects My Drive as a drive named harbor0. Other WebDAV apps, such as Cyberduck or rclone, use the address, username and password.`
+              ? `Open in ${app} connects My Drive as a drive named harbor0, and harbor0 connects it again each time it starts until you disconnect it. Other WebDAV apps, such as Cyberduck or rclone, use the address, username and password.`
               : 'Enter the address, username and password in your WebDAV app, such as Cyberduck or rclone.'}
             {state.mount !== undefined &&
               !finder &&
