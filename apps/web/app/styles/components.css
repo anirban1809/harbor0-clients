@@ -380,7 +380,8 @@ textarea.input {
 .choice:hover {
   background: var(--fill-1);
 }
-.choice:has(:checked) {
+/* The picked card of a pick-one list; a ticked checkbox shows on the checkbox alone. */
+.choice:has(> .radio:checked) {
   border-color: var(--primary);
   background: var(--accent-soft);
 }
