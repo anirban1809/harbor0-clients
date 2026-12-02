@@ -2,7 +2,7 @@
 <!--
   electron-builder's appx manifest template, plus what the Store package needs beyond it:
   the `harbor0` command (for `harbor0 webdav`), since a packaged app's folder can't be run from,
-  and the toast activator that Electron otherwise registers in the registry, which a package can't
+  a startup task for opening at login, and the toast activator that Electron otherwise registers in the registry, which a package can't
   write for Windows to read. The CLSID matches app.setToastActivatorCLSID in src/main.ts.
   Extensions are listed here rather than through electron-builder's macro, so protocols or file associations
   added to electron-builder.yml must be added here too.
@@ -58,6 +58,11 @@
             </com:ExeServer>
           </com:ComServer>
         </com:Extension>
+        <!-- Open at login. Off until turned on in Settings → Apps → Startup; a package can't write
+             the run key that app.setLoginItemSettings uses. -->
+        <desktop:Extension Category="windows.startupTask" Executable="${executable}" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="harbor0" Enabled="false" DisplayName="${displayName}" />
+        </desktop:Extension>
         <desktop:Extension Category="windows.toastNotificationActivation">
           <desktop:ToastNotificationActivation ToastActivatorCLSID="97B05483-3DCF-41FC-997E-621F60D1B04E" />
         </desktop:Extension>

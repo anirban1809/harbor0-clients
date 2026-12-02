@@ -35,6 +35,7 @@ import { applyTrayOnly, readTrayOnly, trayOnlySupported, writeTrayOnly } from '.
 import { parseBackupSettings, readBackupSettings, writeBackupSettings } from './backup-settings';
 import { currentBackupSettings, setBackupSettings } from './backups';
 import { trayShown } from './tray-host';
+import { openedAtLogin, readLoginItem, writeLoginItem, type LoginItemHost } from './login-item';
 import { syncView } from './sync-view';
 import { FolderDiskUsageCache } from './folder-disk-usage';
 const folderDiskUsage = new FolderDiskUsageCache();
@@ -125,6 +126,12 @@ function send(channel: string, ...args: unknown[]) {
 let tray: Tray;
 /** Out of the Dock (macOS) or taskbar (Windows); the window opens from the tray icon. */
 let trayOnly = false;
+const loginItemHost = (): LoginItemHost => ({
+  platform: process.platform,
+  packaged: app.isPackaged,
+  windowsStore: process.windowsStore,
+  app,
+});
 const trayOnlyFile = () => path.join(app.getPath('userData'), 'window.json');
 const backupSettingsFile = () => path.join(app.getPath('userData'), 'backup-settings.json');
 /** Brings the window forward; on macOS also the app, which a Dock-less app isn't until asked. */
@@ -197,13 +204,49 @@ let webdavPasswordShown: string | undefined;
 let webdavMountSecret: string | undefined;
 /** The server as a drive in Finder or File Explorer, while connected. */
 let webdavMount: WebdavMount | undefined;
-let webdavSettings: WebdavSettings = { enabled: false, port: DEFAULT_WEBDAV_PORT };
+let webdavSettings: WebdavSettings = { enabled: false, port: DEFAULT_WEBDAV_PORT, drive: false };
+/** Reconnecting the drive is tried once each time the server starts, as it can take 30 s to fail. */
+let webdavReconnectTried = false;
 let webdavError: string | null = null;
 let webdavQueue: Promise<unknown> = Promise.resolve();
 let accountId: string | undefined;
 async function stopWebdav() {
   await disconnectWebdav();
   await webdav.stop();
+}
+async function saveWebdavSettings(changes: Partial<WebdavSettings>) {
+  webdavSettings = { ...webdavSettings, ...changes };
+  await writeWebdavSettings(webdavSettings);
+}
+/** Connects the running server as a drive in Finder or File Explorer. Run inside webdavTask. */
+async function connectWebdavDrive() {
+  if (!webdav.running || !webdavPasswordShown) throw new Error('Turn on the server first.');
+  const url = webdavUrl(webdavSettings.port);
+  webdavMount =
+    process.platform === 'win32'
+      ? await mapInExplorer(url.replace('/harbor0/', `/${webdavMountSecret}/harbor0/`))
+      : await mountInFinder({
+          url,
+          username: WEBDAV_USERNAME,
+          password: webdavPasswordShown,
+          mountPoint: webdavMountPoint(),
+        });
+  return webdavMount;
+}
+/**
+ * Connects the drive again when it was connected as the app last closed, without opening a
+ * window. Waits for encrypted files to be unlocked, as the server can't list them before.
+ * Run inside webdavTask.
+ */
+async function reconnectWebdavDrive() {
+  if (!webdavSettings.drive || !canMount() || !webdav.running || webdavMount) return;
+  if (webdavReconnectTried || vault.locked) return;
+  webdavReconnectTried = true;
+  try {
+    await connectWebdavDrive();
+  } catch (error) {
+    webdavError = (error as Error).message;
+  }
 }
 async function disconnectWebdav() {
   const mount = webdavMount;
@@ -278,6 +321,8 @@ async function startWebdav() {
       tempDir: webdavCacheDir(port),
     });
     webdavError = null;
+    webdavReconnectTried = false;
+    await reconnectWebdavDrive();
   } catch (error) {
     webdavError = (error as Error).message;
   }
@@ -375,6 +420,8 @@ function vaultChanged() {
   // The WebDAV thread decrypts with the same keys; the locked notice in Settings follows.
   webdav.updateVault();
   sendWebdav();
+  if (!vault.locked && !webdavReconnectTried && webdavSettings.drive)
+    void webdavTask(reconnectWebdavDrive).then(sendWebdav);
 }
 const e2eeView = () =>
   vault.current().enabled
@@ -863,6 +910,8 @@ app
       backgroundColor: '#f4f5f7',
       autoHideMenuBar: true,
       skipTaskbar: trayOnly && process.platform === 'win32',
+      // Started by logging in: sync and the WebDAV server run from the tray, without a window.
+      show: !openedAtLogin(loginItemHost(), process.argv),
       ...(process.platform === 'darwin' && {
         titleBarStyle: 'hiddenInset' as const,
         trafficLightPosition: { x: 18, y: 18 },
@@ -1855,32 +1904,29 @@ app
     updater.start();
     ipc('webdav', z.undefined(), async () => webdavView());
     ipc('setWebdav', z.object({ enabled: z.boolean() }).strict(), async ({ enabled }) => {
-      webdavSettings = { ...webdavSettings, enabled };
-      await writeWebdavSettings(webdavSettings);
+      // Turning the server off forgets the drive as well.
+      await saveWebdavSettings(enabled ? { enabled } : { enabled, drive: false });
       webdavError = null;
       await webdavTask(enabled ? startWebdav : stopWebdav);
       return webdavView();
     });
     ipc('openWebdavDrive', z.undefined(), async () => {
-      await webdavTask(async () => {
-        if (!webdav.running || !webdavPasswordShown) throw new Error('Turn on the server first.');
-        const url = webdavUrl(webdavSettings.port);
-        webdavMount =
-          process.platform === 'win32'
-            ? await mapInExplorer(url.replace('/harbor0/', `/${webdavMountSecret}/harbor0/`))
-            : await mountInFinder({
-                url,
-                username: WEBDAV_USERNAME,
-                password: webdavPasswordShown,
-                mountPoint: webdavMountPoint(),
-              });
+      const mount = await webdavTask(async () => {
+        const connected = await connectWebdavDrive();
+        // Connected again the next time the server starts, after a restart too.
+        await saveWebdavSettings({ drive: true });
+        webdavError = null;
+        return connected;
       });
       sendWebdav();
-      revealMount(webdavMount!);
+      revealMount(mount);
       return webdavView();
     });
     ipc('disconnectWebdavDrive', z.undefined(), async () => {
-      await webdavTask(disconnectWebdav);
+      await webdavTask(async () => {
+        await disconnectWebdav();
+        await saveWebdavSettings({ drive: false });
+      });
       return webdavView();
     });
     ipc(
@@ -1906,6 +1952,18 @@ app
       if (!enabled) app.dock?.setIcon(nativeImage.createFromPath(path.join(__dirname, 'icon.png')));
       showWindow();
       return { supported: true, enabled };
+    });
+    ipc('loginItem', z.undefined(), async () => readLoginItem(loginItemHost()));
+    ipc('setLoginItem', z.object({ enabled: z.boolean() }).strict(), async ({ enabled }) =>
+      writeLoginItem(loginItemHost(), enabled),
+    );
+    ipc('openStartupSettings', z.undefined(), async () => {
+      if (process.platform === 'darwin')
+        await shell.openExternal(
+          'x-apple.systempreferences:com.apple.LoginItems-Settings.extension',
+        );
+      else if (process.platform === 'win32') await shell.openExternal('ms-settings:startupapps');
+      else throw new Error('Open your desktop’s startup settings.');
     });
     ipc('backupSettings', z.undefined(), async () => currentBackupSettings());
     ipc(
@@ -2058,6 +2116,8 @@ app
     app.on('activate', () => window.show());
     // Known before the window asks for its status, so it never shows the login page first.
     restoringSession = existsSync(sessionFile());
+    // Started at login but signed out: nothing runs in the tray, so show the sign-in page.
+    if (!restoringSession && !window.isVisible()) window.show();
     await window.loadFile(rendererPath);
     // `npm run dev` touches this stamp after each renderer rebuild.
     if (!app.isPackaged && process.env.HARBOR_DEV_RELOAD)
