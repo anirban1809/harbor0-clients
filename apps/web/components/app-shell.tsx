@@ -2336,7 +2336,8 @@ function Workspace() {
                   </Card>
                   <E2eeSettings api={api} encrypted={!!user.e2ee} usedBytes={usage.usedBytes} />
                   <TwoFactorSettings api={api} email={user.email} />
-                  <AccessTokenSettings api={api} />
+                  <AccessTokenSettings api={api} encrypted={!!user.e2ee} use="api" />
+                  <AccessTokenSettings api={api} encrypted={!!user.e2ee} />
                   <MigrationSettings api={api} />
                   <EmailSettings
                     productUpdates={user.emailPreferences?.productUpdates !== false}

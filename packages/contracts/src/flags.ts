@@ -42,6 +42,14 @@ export const featureFlags = {
   webdav: {
     description: 'Local WebDAV server in the desktop app.',
   },
+  'rest-api': {
+    description:
+      'harbor0 API card in Settings: API keys and the address for scripts and apps. Existing keys keep working if the flag goes off.',
+    usage: {
+      KEY_CREATED: 'Created an API key',
+      KEY_REVOKED: 'Revoked an API key',
+    },
+  },
   'public-links': {
     description: 'Public links to files and folders.',
     usage: {

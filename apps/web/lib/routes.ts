@@ -32,6 +32,13 @@ export const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? 'https://harbor0.com
 );
 export const termsUrl = `${siteUrl}/terms`;
 export const privacyUrl = `${siteUrl}/privacy`;
+// The REST API for API keys. app.harbor0.com/api is the browser's session proxy, which drops
+// bearer tokens, so scripts always use this address.
+export const apiUrl = 'https://api.harbor0.com';
+// Developer documentation for the REST API (apps/docs in the backend repo), deployed separately.
+export const apiDocsUrl = (
+  process.env.NEXT_PUBLIC_API_DOCS_URL ?? 'https://docs.harbor0.com'
+).replace(/\/$/, '');
 
 export function driveHref(folderId: string | null = null): string {
   return folderId ? `/drive?${new URLSearchParams({ folder: folderId })}` : '/drive';

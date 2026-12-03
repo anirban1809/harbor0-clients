@@ -962,6 +962,15 @@
   overflow-wrap: anywhere;
   user-select: all;
 }
+.api-address {
+  margin-bottom: 16px;
+}
+.api-address a,
+.token-help a {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 /* Public link dialog -------------------------------------------------------- */
 .public-link-dialog {
   width: min(500px, calc(100vw - 32px));

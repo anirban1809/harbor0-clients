@@ -1,10 +1,11 @@
 'use client';
 import { useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Copy, KeyRound, Loader2, Terminal } from 'lucide-react';
+import { Check, Code, Copy, KeyRound, Loader2, Terminal } from 'lucide-react';
 import type { ApiClient } from '@harbor/api-client';
 import type { AccessToken, AccessTokenScope } from '@harbor/contracts';
 import { useFeatureFlag } from '../lib/feature-flags';
+import { apiDocsUrl, apiUrl } from '../lib/routes';
 import { Alert } from './ui/alert';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
@@ -23,19 +24,44 @@ const expiries = [
   { value: '365', label: '1 year' },
   { value: 'never', label: 'Never' },
 ];
-const setupCommand = (token: string) => `rclone config create harbor0 harbor0 token=${token}`;
+const rcloneCommand = (token: string) => `rclone config create harbor0 harbor0 token=${token}`;
+const curlCommand = (token: string) =>
+  `curl ${apiUrl}/v1/users/me -H "Authorization: Bearer ${token}"`;
 
 /**
- * Settings card for personal access tokens, which let rclone and similar tools use My Drive
- * without signing in. Each token is also a device, so it can be revoked here or on Devices.
+ * The same personal access tokens, shown two ways: for rclone, and as API keys for people's
+ * own scripts and apps on the harbor0 REST API.
  */
-export function AccessTokenSettings({ api }: { api: ApiClient }) {
-  const enabled = useFeatureFlag('rclone');
+export type TokenUse = 'rclone' | 'api';
+const words = {
+  rclone: { thing: 'token' },
+  api: { thing: 'API key' },
+} as const;
+
+/**
+ * Settings card for personal access tokens, which let rclone, scripts and apps use My Drive
+ * without signing in. Each token is also a device, so it can be revoked here or on Devices.
+ * With the harbor0 API card showing too, the rclone card leaves the list to it.
+ */
+export function AccessTokenSettings({
+  api,
+  encrypted,
+  use = 'rclone',
+}: {
+  api: ApiClient;
+  encrypted: boolean;
+  use?: TokenUse;
+}) {
+  const rcloneOn = useFeatureFlag('rclone');
+  const apiOn = useFeatureFlag('rest-api');
+  const enabled = use === 'api' ? apiOn : rcloneOn;
+  const listed = use === 'api' || !apiOn;
+  const { thing } = words[use];
   const queries = useQueryClient();
   const tokens = useQuery<AccessToken[]>({
     queryKey: ['access-tokens'],
     queryFn: async () => (await api.request('/v1/tokens')).items,
-    enabled,
+    enabled: enabled && listed,
   });
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState<string>();
@@ -64,17 +90,41 @@ export function AccessTokenSettings({ api }: { api: ApiClient }) {
   return (
     <Card
       className="panel"
-      title="Use with rclone"
-      description="rclone copies, syncs and mounts files from the command line, on Linux, NAS boxes and servers. Give it an access token so it can use My Drive without your password."
+      title={
+        use === 'api' ? (
+          <>
+            harbor0 API <Badge>Beta</Badge>
+          </>
+        ) : (
+          'Use with rclone'
+        )
+      }
+      description={
+        use === 'api'
+          ? 'Your own scripts and apps can list, upload and download files in My Drive through the harbor0 REST API. Each one uses an API key instead of your password.'
+          : 'rclone copies, syncs and mounts files from the command line, on Linux, NAS boxes and servers. Give it an access token so it can use My Drive without your password.'
+      }
       action={
-        <Button size="sm" onClick={() => setCreating(true)}>
+        <Button size="sm" disabled={encrypted} onClick={() => setCreating(true)}>
           <KeyRound aria-hidden="true" />
-          Create token
+          {use === 'api' ? 'Create API key' : 'Create token'}
         </Button>
       }
     >
       {error && <Alert tone="error">{error}</Alert>}
-      {tokens.isPending ? (
+      {encrypted && (
+        <Alert>
+          {use === 'api' ? 'API keys' : 'Access tokens'} don’t work with end-to-end encrypted
+          accounts yet.
+        </Alert>
+      )}
+      {use === 'api' && <ApiAddress />}
+      {!listed ? (
+        <p className="muted">
+          Tokens you create here are listed with your API keys in the harbor0 API card, where you
+          can revoke them.
+        </p>
+      ) : tokens.isPending ? (
         <Loader2 className="spin" aria-label="Loading" />
       ) : tokens.isError ? (
         <Alert tone="error">{(tokens.error as Error).message}</Alert>
@@ -83,7 +133,7 @@ export function AccessTokenSettings({ api }: { api: ApiClient }) {
           {tokens.data.map((token) => (
             <li key={token.id}>
               <span className="two-factor-icon">
-                <Terminal aria-hidden="true" />
+                {use === 'api' ? <Code aria-hidden="true" /> : <Terminal aria-hidden="true" />}
               </span>
               <div>
                 <strong>
@@ -101,6 +151,8 @@ export function AccessTokenSettings({ api }: { api: ApiClient }) {
             </li>
           ))}
         </ul>
+      ) : use === 'api' ? (
+        <p className="muted">No API keys yet. Create one for each script or app you connect.</p>
       ) : (
         <p className="muted">
           No access tokens yet. Create one, then follow the{' '}
@@ -113,6 +165,7 @@ export function AccessTokenSettings({ api }: { api: ApiClient }) {
       {creating && (
         <CreateTokenDialog
           api={api}
+          use={use}
           onClose={() => setCreating(false)}
           onCreated={(token, item) => {
             queries.setQueryData<AccessToken[]>(['access-tokens'], (items) => [
@@ -125,14 +178,16 @@ export function AccessTokenSettings({ api }: { api: ApiClient }) {
           }}
         />
       )}
-      {created && <TokenCreatedDialog token={created} onClose={() => setCreated(undefined)} />}
+      {created && (
+        <TokenCreatedDialog token={created} use={use} onClose={() => setCreated(undefined)} />
+      )}
       <Dialog
         open={!!revoking}
         onOpenChange={(open) => {
           if (!open && !busy) setRevoking(undefined);
         }}
         title={`Revoke “${revoking?.name}”?`}
-        description="Anything using this token stops working at once. This can’t be undone."
+        description={`Anything using this ${thing} stops working at once. This can’t be undone.`}
       >
         <DialogActions>
           <Button variant="outline" disabled={busy} onClick={() => setRevoking(undefined)}>
@@ -153,10 +208,12 @@ export function AccessTokenSettings({ api }: { api: ApiClient }) {
 
 function CreateTokenDialog({
   api,
+  use,
   onClose,
   onCreated,
 }: {
   api: ApiClient;
+  use: TokenUse;
   onClose: () => void;
   onCreated: (token: string, item: AccessToken) => void;
 }) {
@@ -192,8 +249,8 @@ function CreateTokenDialog({
       onOpenChange={(open) => {
         if (!open && !busy) onClose();
       }}
-      title="Create an access token"
-      description="The token can use your files in My Drive, but not your account settings, sharing or devices."
+      title={use === 'api' ? 'Create an API key' : 'Create an access token'}
+      description={`The ${words[use].thing} can use your files in My Drive, but not your account settings, sharing or devices.`}
     >
       <form className="form" onSubmit={submit}>
         {error && <Alert tone="error">{error}</Alert>}
@@ -202,7 +259,7 @@ function CreateTokenDialog({
             required
             autoFocus
             maxLength={60}
-            placeholder="e.g. Home NAS"
+            placeholder={use === 'api' ? 'e.g. Backup script' : 'e.g. Home NAS'}
             value={name}
             onChange={(e) => setName(e.target.value)}
           />
@@ -233,7 +290,7 @@ function CreateTokenDialog({
           </Button>
           <Button type="submit" disabled={busy || !name.trim()}>
             {busy && <Loader2 className="spin" aria-hidden="true" />}
-            {busy ? 'Creating…' : 'Create token'}
+            {busy ? 'Creating…' : use === 'api' ? 'Create API key' : 'Create token'}
           </Button>
         </DialogActions>
       </form>
@@ -241,47 +298,85 @@ function CreateTokenDialog({
   );
 }
 
-function TokenCreatedDialog({ token, onClose }: { token: string; onClose: () => void }) {
-  const [copied, setCopied] = useState<'token' | 'command'>();
-  const copy = async (what: 'token' | 'command') => {
-    await navigator.clipboard.writeText(what === 'token' ? token : setupCommand(token));
-    setCopied(what);
-  };
+function TokenCreatedDialog({
+  token,
+  use,
+  onClose,
+}: {
+  token: string;
+  use: TokenUse;
+  onClose: () => void;
+}) {
+  const command = use === 'api' ? curlCommand(token) : rcloneCommand(token);
   return (
     <Dialog
       open
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
-      title="Copy your token now"
+      title={use === 'api' ? 'Copy your API key now' : 'Copy your token now'}
       description="This is the only time harbor0 shows it. If you lose it, revoke it and create another."
     >
       <div className="form">
-        <Field label="Token">
-          <div className="token-secret">
-            <code>{token}</code>
-            <Button variant="outline" size="sm" onClick={() => void copy('token')}>
-              {copied === 'token' ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-              {copied === 'token' ? 'Copied' : 'Copy'}
-            </Button>
-          </div>
+        <Field label={use === 'api' ? 'API key' : 'Token'}>
+          <CopyField value={token} />
         </Field>
-        <Field label="Set up rclone with it">
-          <div className="token-secret">
-            <code>{setupCommand(token)}</code>
-            <Button variant="outline" size="sm" onClick={() => void copy('command')}>
-              {copied === 'command' ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-              {copied === 'command' ? 'Copied' : 'Copy'}
-            </Button>
-          </div>
+        <Field label={use === 'api' ? 'Try it' : 'Set up rclone with it'}>
+          <CopyField value={command} />
         </Field>
-        <p className="muted">
-          Then try <code>rclone lsd harbor0:</code> to list the folders in My Drive.
-        </p>
+        {use === 'api' ? (
+          <p className="muted token-help">
+            The command shows your account. Keep the key in an environment variable or a secrets
+            manager, and send it only in the <code>Authorization</code> header.{' '}
+            <a href={`${apiDocsUrl}/quickstart`} target="_blank" rel="noreferrer">
+              Read the quickstart
+            </a>
+            .
+          </p>
+        ) : (
+          <p className="muted">
+            Then try <code>rclone lsd harbor0:</code> to list the folders in My Drive.
+          </p>
+        )}
         <DialogActions>
           <Button onClick={onClose}>Done</Button>
         </DialogActions>
       </div>
     </Dialog>
+  );
+}
+
+/** The API's address and where its documentation is, above the API keys. */
+function ApiAddress() {
+  return (
+    <div className="form api-address">
+      <Field label="API address">
+        <CopyField value={apiUrl} />
+      </Field>
+      <p className="muted">
+        Send each request with <code>Authorization: Bearer</code> and an API key.{' '}
+        <a href={apiDocsUrl} target="_blank" rel="noreferrer">
+          Read the API documentation
+        </a>
+        .
+      </p>
+    </div>
+  );
+}
+
+function CopyField({ value }: { value: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="token-secret">
+      <code>{value}</code>
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() => void navigator.clipboard.writeText(value).then(() => setCopied(true))}
+      >
+        {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+        {copied ? 'Copied' : 'Copy'}
+      </Button>
+    </div>
   );
 }
