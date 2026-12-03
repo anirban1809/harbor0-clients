@@ -105,20 +105,14 @@ export function AccessTokenSettings({
           : 'rclone copies, syncs and mounts files from the command line, on Linux, NAS boxes and servers. Give it an access token so it can use My Drive without your password.'
       }
       action={
-        <Button size="sm" disabled={encrypted} onClick={() => setCreating(true)}>
+        <Button size="sm" onClick={() => setCreating(true)}>
           <KeyRound aria-hidden="true" />
           {use === 'api' ? 'Create API key' : 'Create token'}
         </Button>
       }
     >
       {error && <Alert tone="error">{error}</Alert>}
-      {encrypted && (
-        <Alert>
-          {use === 'api' ? 'API keys' : 'Access tokens'} don’t work with end-to-end encrypted
-          accounts yet.
-        </Alert>
-      )}
-      {use === 'api' && <ApiAddress />}
+      {use === 'api' && <ApiAddress encrypted={encrypted} />}
       {!listed ? (
         <p className="muted">
           Tokens you create here are listed with your API keys in the harbor0 API card, where you
@@ -179,7 +173,12 @@ export function AccessTokenSettings({
         />
       )}
       {created && (
-        <TokenCreatedDialog token={created} use={use} onClose={() => setCreated(undefined)} />
+        <TokenCreatedDialog
+          token={created}
+          use={use}
+          encrypted={encrypted}
+          onClose={() => setCreated(undefined)}
+        />
       )}
       <Dialog
         open={!!revoking}
@@ -301,10 +300,12 @@ function CreateTokenDialog({
 function TokenCreatedDialog({
   token,
   use,
+  encrypted,
   onClose,
 }: {
   token: string;
   use: TokenUse;
+  encrypted: boolean;
   onClose: () => void;
 }) {
   const command = use === 'api' ? curlCommand(token) : rcloneCommand(token);
@@ -324,6 +325,18 @@ function TokenCreatedDialog({
         <Field label={use === 'api' ? 'Try it' : 'Set up rclone with it'}>
           <CopyField value={command} />
         </Field>
+        {encrypted && (
+          <p className="muted token-help">
+            Your files are end-to-end encrypted, so{' '}
+            {use === 'api' ? 'your code' : 'the tool using this token'} encrypts and decrypts names
+            and files with your passphrase, and sends <code>X-Harbor-E2EE: h0e1</code> with file
+            requests. harbor0 refuses file requests without it.{' '}
+            <a href={`${apiDocsUrl}/e2ee`} target="_blank" rel="noreferrer">
+              How encryption works in the API
+            </a>
+            .
+          </p>
+        )}
         {use === 'api' ? (
           <p className="muted token-help">
             The command shows your account. Keep the key in an environment variable or a secrets
@@ -347,14 +360,16 @@ function TokenCreatedDialog({
 }
 
 /** The API's address and where its documentation is, above the API keys. */
-function ApiAddress() {
+function ApiAddress({ encrypted }: { encrypted: boolean }) {
   return (
     <div className="form api-address">
       <Field label="API address">
         <CopyField value={apiUrl} />
       </Field>
       <p className="muted">
-        Send each request with <code>Authorization: Bearer</code> and an API key.{' '}
+        Send each request with <code>Authorization: Bearer</code> and an API key.
+        {encrypted &&
+          ' Your files are end-to-end encrypted, so your code encrypts and decrypts them with your passphrase.'}{' '}
         <a href={apiDocsUrl} target="_blank" rel="noreferrer">
           Read the API documentation
         </a>
