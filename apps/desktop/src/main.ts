@@ -208,9 +208,13 @@ let webdavSettings: WebdavSettings = { enabled: false, port: DEFAULT_WEBDAV_PORT
 /** Reconnecting the drive is tried once each time the server starts, as it can take 30 s to fail. */
 let webdavReconnectTried = false;
 let webdavError: string | null = null;
+/** Starting again after a start that failed, such as at login before the network is up. */
+let webdavRetryTimer: ReturnType<typeof setTimeout> | undefined;
+const WEBDAV_RETRY_MS = 30_000;
 let webdavQueue: Promise<unknown> = Promise.resolve();
 let accountId: string | undefined;
 async function stopWebdav() {
+  clearTimeout(webdavRetryTimer);
   await disconnectWebdav();
   await webdav.stop();
 }
@@ -218,13 +222,16 @@ async function saveWebdavSettings(changes: Partial<WebdavSettings>) {
   webdavSettings = { ...webdavSettings, ...changes };
   await writeWebdavSettings(webdavSettings);
 }
-/** Connects the running server as a drive in Finder or File Explorer. Run inside webdavTask. */
-async function connectWebdavDrive() {
+/**
+ * Connects the running server as a drive in Finder or File Explorer; on Windows at the given
+ * letter, or a free one. Run inside webdavTask.
+ */
+async function connectWebdavDrive(letter?: string) {
   if (!webdav.running || !webdavPasswordShown) throw new Error('Turn on the server first.');
   const url = webdavUrl(webdavSettings.port);
   webdavMount =
     process.platform === 'win32'
-      ? await mapInExplorer(url.replace('/harbor0/', `/${webdavMountSecret}/harbor0/`))
+      ? await mapInExplorer(url.replace('/harbor0/', `/${webdavMountSecret}/harbor0/`), letter)
       : await mountInFinder({
           url,
           username: WEBDAV_USERNAME,
@@ -243,7 +250,10 @@ async function reconnectWebdavDrive() {
   if (webdavReconnectTried || vault.locked) return;
   webdavReconnectTried = true;
   try {
-    await connectWebdavDrive();
+    // The letter it had last time, never one an rclone mount or another drive may want.
+    const mount = await connectWebdavDrive(webdavSettings.driveLetter);
+    if (mount.kind === 'explorer' && !webdavSettings.driveLetter)
+      await saveWebdavSettings({ driveLetter: mount.location.slice(0, 2) });
   } catch (error) {
     webdavError = (error as Error).message;
   }
@@ -325,6 +335,13 @@ async function startWebdav() {
     await reconnectWebdavDrive();
   } catch (error) {
     webdavError = (error as Error).message;
+    // WebDAV apps, such as an rclone mount, expect the server at its address whenever the
+    // app is running, so a start that failed for a while (offline, or the port still held
+    // by a closing copy of the app) is tried again. A turned-off flag isn't.
+    if (webdavError !== WEBDAV_UNAVAILABLE)
+      webdavRetryTimer = setTimeout(() => {
+        if (webdavSettings.enabled && accountReady && !webdav.running) void webdavTask(startWebdav);
+      }, WEBDAV_RETRY_MS);
   }
   sendWebdav();
 }
@@ -1905,7 +1922,9 @@ app
     ipc('webdav', z.undefined(), async () => webdavView());
     ipc('setWebdav', z.object({ enabled: z.boolean() }).strict(), async ({ enabled }) => {
       // Turning the server off forgets the drive as well.
-      await saveWebdavSettings(enabled ? { enabled } : { enabled, drive: false });
+      await saveWebdavSettings(
+        enabled ? { enabled } : { enabled, drive: false, driveLetter: undefined },
+      );
       webdavError = null;
       await webdavTask(enabled ? startWebdav : stopWebdav);
       return webdavView();
@@ -1913,8 +1932,12 @@ app
     ipc('openWebdavDrive', z.undefined(), async () => {
       const mount = await webdavTask(async () => {
         const connected = await connectWebdavDrive();
-        // Connected again the next time the server starts, after a restart too.
-        await saveWebdavSettings({ drive: true });
+        // Connected again the next time the server starts, after a restart too, at the
+        // same letter on Windows.
+        await saveWebdavSettings({
+          drive: true,
+          driveLetter: connected.kind === 'explorer' ? connected.location.slice(0, 2) : undefined,
+        });
         webdavError = null;
         return connected;
       });
@@ -1925,7 +1948,7 @@ app
     ipc('disconnectWebdavDrive', z.undefined(), async () => {
       await webdavTask(async () => {
         await disconnectWebdav();
-        await saveWebdavSettings({ drive: false });
+        await saveWebdavSettings({ drive: false, driveLetter: undefined });
       });
       return webdavView();
     });
@@ -2107,9 +2130,47 @@ app
         incomingTimer = setTimeout(() => void pollIncoming(), window.isFocused() ? 10_000 : 60_000);
     };
     void pollIncoming();
+    // Started at login, the network is often not up yet. The saved session is kept and tried
+    // again, so sync and the WebDAV server (and any rclone mount pointed at it) start once it
+    // is, rather than only when the app is next restarted.
+    let restoreRetry: ReturnType<typeof setTimeout> | undefined;
+    const signedIn = () => {
+      // An encrypted account this computer has no saved key for can't sync or serve WebDAV
+      // until it is unlocked, so a window started hidden asks for it.
+      if (vault.locked && !window.isVisible()) window.show();
+    };
+    const retryRestore = (attempt: number) => {
+      clearTimeout(restoreRetry);
+      restoreRetry = setTimeout(
+        async () => {
+          restoreRetry = undefined;
+          if (quitting || accountReady) return;
+          // Someone is signing in by hand; look again after.
+          if (authTransition) return retryRestore(attempt);
+          authTransition = true;
+          let again = false;
+          try {
+            const saved = await readSavedSession();
+            if (!saved) return;
+            await session.restore(saved);
+            await connected();
+            signedIn();
+          } catch (error) {
+            if (error instanceof SyntaxError || isSessionError(error)) await session.invalidate();
+            else again = true;
+          } finally {
+            authTransition = false;
+          }
+          if (again && !accountReady) retryRestore(attempt + 1);
+        },
+        Math.min(5_000 * 2 ** attempt, 60_000),
+      );
+    };
     const wake = () => {
       engine?.wake();
       void pollIncoming();
+      // Back from sleep, or the window opened: try a waiting session now.
+      if (restoreRetry) retryRestore(0);
     };
     powerMonitor.on('resume', wake);
     window.on('focus', wake);
@@ -2131,11 +2192,13 @@ app
       if (saved) {
         await session.restore(saved);
         await connected();
+        signedIn();
       }
     } catch (error) {
       if (error instanceof SyntaxError || isSessionError(error)) await session.invalidate();
       // Missing or unreadable credentials leave the app on its login page.
-      // Network failures preserve the saved session so renewal can be retried.
+      // Network failures preserve the saved session, which is tried again.
+      else retryRestore(0);
     } finally {
       authTransition = false;
       if (restoringSession) {

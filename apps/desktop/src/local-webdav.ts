@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ApiClient } from '@harbor/api-client';
 import { readSealed, removeSealed, writeSealed } from './credentials';
+import { validDriveLetter } from './webdav-mount';
 import { DEFAULT_WEBDAV_PORT, newWebdavPassword, type WebdavKey } from './webdav';
 
 /** The window app and `harbor0 webdav` share these files in the app's data folder. */
@@ -44,6 +45,8 @@ export type WebdavSettings = {
   port: number;
   /** Connected in Finder or File Explorer when the app last closed, so it connects again. */
   drive: boolean;
+  /** Windows: the letter File Explorer gave the drive, used again when it reconnects. */
+  driveLetter?: string;
 };
 export const parseWebdavSettings = (saved: unknown): WebdavSettings => {
   const value = (saved ?? {}) as Partial<Record<keyof WebdavSettings, unknown>>;
@@ -51,6 +54,7 @@ export const parseWebdavSettings = (saved: unknown): WebdavSettings => {
     enabled: value.enabled === true,
     port: validPort(value.port) ? value.port : DEFAULT_WEBDAV_PORT,
     drive: value.drive === true,
+    ...(validDriveLetter(value.driveLetter) && { driveLetter: value.driveLetter }),
   };
 };
 export async function readWebdavSettings(): Promise<WebdavSettings> {
