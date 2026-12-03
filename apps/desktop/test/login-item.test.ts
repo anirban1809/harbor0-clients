@@ -115,4 +115,13 @@ describe('saved WebDAV settings', () => {
       drive: false,
     });
   });
+
+  it('remember the drive letter File Explorer gave it, so it reconnects there', async () => {
+    const { parseWebdavSettings } = await import('../src/local-webdav');
+    expect(
+      parseWebdavSettings({ enabled: true, port: 6810, drive: true, driveLetter: 'Y:' }),
+    ).toEqual({ enabled: true, port: 6810, drive: true, driveLetter: 'Y:' });
+    for (const driveLetter of ['C:', 'y:', 'Y', 'YZ:', 5, '*'])
+      expect(parseWebdavSettings({ drive: true, driveLetter })).not.toHaveProperty('driveLetter');
+  });
 });

@@ -83,22 +83,34 @@ export function windowsDrive(listing: string, url: string) {
   return undefined;
 }
 
+export const validDriveLetter = (letter: unknown): letter is string =>
+  typeof letter === 'string' && /^[D-Z]:$/.test(letter);
+
 /**
  * Maps the server as a drive in File Explorer. Windows sends passwords over plain HTTP only after
  * a registry change, so this maps the server's secret mount path, which needs none.
+ *
+ * Given a letter, the drive is mapped there and nowhere else. Reconnecting passes the letter it
+ * had before, so a drive that another app maps at start, such as an rclone mount of this same
+ * server, keeps its own letter whichever of the two starts first.
  */
-export async function mapInExplorer(url: string): Promise<WebdavMount> {
+export async function mapInExplorer(url: string, letter?: string): Promise<WebdavMount> {
   const mapped = windowsDrive((await run('net', ['use'])).stdout, url);
   if (mapped) return { kind: 'explorer', location: mapped + '\\' };
   try {
-    await run('net', ['use', '*', url, '/persistent:no'], { timeout: MOUNT_TIMEOUT_MS });
+    await run('net', ['use', validDriveLetter(letter) ? letter : '*', url, '/persistent:no'], {
+      timeout: MOUNT_TIMEOUT_MS,
+    });
   } catch (error) {
     const text = String((error as { stderr?: string }).stderr ?? (error as Error).message);
     // System error 67: the WebClient service, which maps WebDAV drives, is off or missing.
     throw new Error(
       /\b67\b/.test(text)
         ? 'File Explorer can’t map WebDAV drives because the Windows WebClient service is off. Turn it on in Services, or use a WebDAV app instead.'
-        : `File Explorer couldn’t map the WebDAV drive: ${text.trim().split(/\r?\n/).at(-1)}`,
+        : // System error 85: the letter is taken, by a drive another app connected first.
+          /\b85\b/.test(text) && validDriveLetter(letter)
+          ? `File Explorer couldn’t connect harbor0 as ${letter} because another drive is using that letter. Disconnect that drive, or open harbor0 in File Explorer again to use a free letter.`
+          : `File Explorer couldn’t map the WebDAV drive: ${text.trim().split(/\r?\n/).at(-1)}`,
     );
   }
   const drive = windowsDrive((await run('net', ['use'])).stdout, url);
