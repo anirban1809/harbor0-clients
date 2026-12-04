@@ -406,3 +406,7 @@
 .settings-layout .card > .choice {
   margin-bottom: 16px;
 }
+/* "Start in the background" sits under "Open harbor0 when you log in", which it depends on. */
+.settings-layout .card > .choice.login-item-background {
+  margin-left: 28px;
+}

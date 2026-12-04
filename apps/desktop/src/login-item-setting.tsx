@@ -5,7 +5,10 @@ import { Checkbox } from '../../web/components/ui/checkbox';
 
 type LoginItemState = Awaited<ReturnType<Window['harbor']['loginItem']>>;
 
-/** Settings → Desktop settings: start harbor0 in the tray when you log in. Off by default. */
+/**
+ * Settings → Desktop settings: open harbor0 when you log in, off by default, and whether it starts
+ * in the background (in the tray, no window), on by default.
+ */
 export function LoginItemSetting() {
   const bridge = window.harbor;
   const [state, setState] = useState<LoginItemState>();
@@ -15,9 +18,16 @@ export function LoginItemSetting() {
     void bridge.loginItem().then(setState, () => {});
   }, [bridge]);
   if (!state || state.support === 'none') return null;
-  const mac = document.documentElement.classList.contains('platform-darwin');
+  const classes = document.documentElement.classList;
+  const mac = classes.contains('platform-darwin');
+  const windows = classes.contains('platform-win32');
   const where = mac ? 'menu bar' : 'system tray';
-  const description = `harbor0 starts in the ${where} so sync, backups and the local WebDAV server are running before you open it.`;
+  const title = windows ? 'Open harbor0 when you sign in to Windows' : 'Open harbor0 when you log in';
+  const description =
+    'Sync, backups and the local WebDAV server start as soon as you log in, before you open harbor0.';
+  const backgroundDescription = classes.contains('platform-linux')
+    ? `harbor0 stays in the ${where} without opening its window. On desktops that don’t show tray icons, the window starts minimized.`
+    : `harbor0 stays in the ${where} without opening its window.`;
   async function act(task: () => Promise<LoginItemState | void>) {
     setBusy(true);
     setError('');
@@ -37,7 +47,7 @@ export function LoginItemSetting() {
         {error && <Alert tone="error">{error}</Alert>}
         <div className="choice">
           <span>
-            <strong>Open harbor0 when you sign in to Windows</strong>
+            <strong>{title}</strong>
             <span className="muted">
               {description} Turn on harbor0 in Windows Settings under Apps → Startup.{' '}
               <Button
@@ -65,12 +75,25 @@ export function LoginItemSetting() {
           }
         />
         <span>
-          <strong>
-            {mac ? 'Open harbor0 when you log in' : 'Open harbor0 when you sign in to Windows'}
-          </strong>
+          <strong>{title}</strong>
           <span className="muted">{description}</span>
         </span>
       </label>
+      {state.enabled && (
+        <label className="choice login-item-background">
+          <Checkbox
+            checked={state.background}
+            disabled={busy}
+            onChange={(event) =>
+              void act(() => bridge.setLoginItem({ background: event.target.checked }))
+            }
+          />
+          <span>
+            <strong>Start in the background</strong>
+            <span className="muted">{backgroundDescription}</span>
+          </span>
+        </label>
+      )}
       {state.needsApproval && (
         <Alert tone="warning">
           macOS needs your approval before harbor0 can open at login. Allow harbor0 in System

@@ -35,7 +35,14 @@ import { applyTrayOnly, readTrayOnly, trayOnlySupported, writeTrayOnly } from '.
 import { parseBackupSettings, readBackupSettings, writeBackupSettings } from './backup-settings';
 import { currentBackupSettings, setBackupSettings } from './backups';
 import { trayShown } from './tray-host';
-import { openedAtLogin, readLoginItem, writeLoginItem, type LoginItemHost } from './login-item';
+import {
+  linuxAutostartFile,
+  readLoginItem,
+  refreshLoginItem,
+  startsInBackground,
+  writeLoginItem,
+  type LoginItemHost,
+} from './login-item';
 import { syncView } from './sync-view';
 import { FolderDiskUsageCache } from './folder-disk-usage';
 const folderDiskUsage = new FolderDiskUsageCache();
@@ -131,6 +138,12 @@ const loginItemHost = (): LoginItemHost => ({
   packaged: app.isPackaged,
   windowsStore: process.windowsStore,
   app,
+  settingsFile: path.join(app.getPath('userData'), 'login-item.json'),
+  ...(process.platform === 'linux' && {
+    autostartFile: linuxAutostartFile(process.env, app.getPath('home')),
+    // An AppImage runs from a temporary mount, so the entry has to run the AppImage itself.
+    executable: process.env.APPIMAGE || process.execPath,
+  }),
 });
 const trayOnlyFile = () => path.join(app.getPath('userData'), 'window.json');
 const backupSettingsFile = () => path.join(app.getPath('userData'), 'backup-settings.json');
@@ -917,6 +930,14 @@ app
     if (trayOnly) await applyTrayOnly({ platform: process.platform, dock: app.dock }, true);
     // Before any backup runs, so none waits by the default instead of this computer's choice.
     setBackupSettings(await readBackupSettings(backupSettingsFile()));
+    try {
+      refreshLoginItem(loginItemHost());
+    } catch {
+      // Left as it was; Settings shows whether it is on.
+    }
+    // Started by logging in with "Start in the background" on: sync and the WebDAV server run
+    // from the tray, without a window.
+    const startHidden = startsInBackground(loginItemHost(), process.argv);
     window = new BrowserWindow({
       width: 1140,
       height: 780,
@@ -927,8 +948,7 @@ app
       backgroundColor: '#f4f5f7',
       autoHideMenuBar: true,
       skipTaskbar: trayOnly && process.platform === 'win32',
-      // Started by logging in: sync and the WebDAV server run from the tray, without a window.
-      show: !openedAtLogin(loginItemHost(), process.argv),
+      show: !startHidden,
       ...(process.platform === 'darwin' && {
         titleBarStyle: 'hiddenInset' as const,
         trafficLightPosition: { x: 18, y: 18 },
@@ -941,6 +961,14 @@ app
         webSecurity: true,
       },
     });
+    // Started hidden on a Linux desktop without tray icons: minimized in the window list
+    // instead, so the app stays within reach.
+    if (process.platform === 'linux' && startHidden)
+      void trayShown().then((shown) => {
+        if (shown || window.isVisible()) return;
+        window.showInactive();
+        window.minimize();
+      });
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     window.webContents.on('will-navigate', (event, url) => {
       if (url !== pathToFileURL(rendererPath).href) event.preventDefault();
@@ -1977,8 +2005,10 @@ app
       return { supported: true, enabled };
     });
     ipc('loginItem', z.undefined(), async () => readLoginItem(loginItemHost()));
-    ipc('setLoginItem', z.object({ enabled: z.boolean() }).strict(), async ({ enabled }) =>
-      writeLoginItem(loginItemHost(), enabled),
+    ipc(
+      'setLoginItem',
+      z.object({ enabled: z.boolean().optional(), background: z.boolean().optional() }).strict(),
+      async (change) => writeLoginItem(loginItemHost(), change),
     );
     ipc('openStartupSettings', z.undefined(), async () => {
       if (process.platform === 'darwin')
