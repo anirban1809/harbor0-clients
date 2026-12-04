@@ -706,7 +706,15 @@ function App() {
     // as many requests as the uploads themselves and ran into the rate limit, so live reloads
     // wait for each other: at most one per LIVE_REFRESH_MS, the last one always made.
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    // A closed window keeps running hidden. It catches up once when shown rather than reloading
+    // for every change while nobody sees it: a copy into the WebDAV drive brings one per file.
+    let missed = false;
+    let missedLive = false;
     const refreshSoon = () => {
+      if (document.hidden) {
+        missed = true;
+        return;
+      }
       if (refreshTimer) return;
       refreshTimer = setTimeout(
         () => {
@@ -722,13 +730,23 @@ function App() {
       .then((status: { live?: boolean }) => setLiveConnected((live = !!status.live)))
       .catch(() => {});
     const timer = setInterval(() => {
-      if (!live || Date.now() - loadedAt >= 60_000) refresh();
+      if (live && Date.now() - loadedAt < 60_000) return;
+      if (document.hidden) missed = true;
+      else refresh();
     }, 10000);
+    const shown = () => {
+      if (document.hidden) return;
+      if (missedLive) publishLive({ type: 'changes' });
+      if (missed) refresh();
+      missed = missedLive = false;
+    };
+    document.addEventListener('visibilitychange', shown);
     // The main process holds the socket; shared web views listen for the same hints.
     const offLive = bridge.onLive((event) => {
       live = event.connected;
       setLiveConnected(live);
-      if (event.type) publishLive({ type: event.type });
+      if (event.type === 'changes' && document.hidden) missedLive = true;
+      else if (event.type) publishLive({ type: event.type });
       if (event.type === 'changes') refreshSoon();
     });
     const off = bridge.onStatus((next) => {
@@ -788,6 +806,7 @@ function App() {
     return () => {
       requestId.current++;
       clearInterval(timer);
+      document.removeEventListener('visibilitychange', shown);
       offLive();
       clearTimeout(refreshTimer);
       off();
