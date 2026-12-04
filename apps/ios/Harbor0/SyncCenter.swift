@@ -94,6 +94,9 @@ final class SyncCenter: ObservableObject {
             let key = SHA256.hash(data: Data(api.baseURL.absoluteString.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             let journal = try SyncJournal(url: support.appendingPathComponent("harbor0/sync/\(key)-\(userId).sqlite"))
+            // Sealed copies of uploads that will never resume (failed photo backups, for one) otherwise pile up.
+            let resumable = Set(journal.jobs().compactMap { $0.payload.upload?.operationId }).union(photos?.resumingUploads ?? [])
+            Task.detached(priority: .utility) { SyncTransfers.sweepSealed(keeping: resumable); SyncTransfers.sweepScratch() }
             let device: (id: String, name: String)
             do { device = try await api.registerSyncDevice() }
             catch where error.isNetwork {

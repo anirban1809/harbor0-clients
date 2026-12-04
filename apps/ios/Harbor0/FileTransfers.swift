@@ -15,11 +15,15 @@ actor FileTransfers {
         defer { try? handle.close() }
         var hash = SHA256()
         var size: Int64 = 0
-        while let data = try handle.read(upToCount: 1024 * 1024), !data.isEmpty {
+        // Each chunk is released as it goes: FileHandle's reads are autoreleased, so without the pool a whole video
+        // stays in memory until the loop ends, and a few at once push iOS into freezing the iPhone.
+        while try autoreleasepool(invoking: { () throws -> Bool in
+            guard let data = try handle.read(upToCount: 1024 * 1024), !data.isEmpty else { return false }
             try Task.checkCancellation()
             hash.update(data: data)
             size += Int64(data.count)
-        }
+            return true
+        }) {}
         return (hash.finalize().map { String(format: "%02x", $0) }.joined(), size)
     }
 
@@ -129,11 +133,13 @@ actor FileTransfers {
                     var remaining = min(upload.partSizeBytes, fingerprint.size - sent)
                     while remaining > 0 {
                         try Task.checkCancellation()
-                        guard let data = try input.read(upToCount: Int(min(remaining, 1024 * 1024))), !data.isEmpty else {
-                            throw APIError(status: 0, message: "The selected file could not be read. Try selecting it again.")
+                        try autoreleasepool {
+                            guard let data = try input.read(upToCount: Int(min(remaining, 1024 * 1024))), !data.isEmpty else {
+                                throw APIError(status: 0, message: "The selected file could not be read. Try selecting it again.")
+                            }
+                            try output.write(contentsOf: data)
+                            remaining -= Int64(data.count)
                         }
-                        try output.write(contentsOf: data)
-                        remaining -= Int64(data.count)
                     }
                     try output.close()
                 } catch { try? output.close(); throw error }

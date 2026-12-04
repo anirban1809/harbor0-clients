@@ -154,6 +154,62 @@ final class E2eeCryptoTests: XCTestCase {
         XCTAssertEqual(str(f, "plainSha256"), opened.hash)
     }
 
+    /// Hashing, sealing and opening a large file keep memory flat: FileHandle's reads are autoreleased, and without a
+    /// pool per chunk a whole video stayed in memory until the loop ended, three at a time during a photo backup.
+    func testLargeFilesStreamWithoutHoldingThemInMemory() throws {
+        func footprint() -> Int64 {
+            var info = task_vm_info_data_t()
+            var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+            _ = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) } }
+            return Int64(info.phys_footprint)
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("plain"), sealed = directory.appendingPathComponent("sealed"), back = directory.appendingPathComponent("back")
+        let size: Int64 = 256 * 1024 * 1024
+        FileManager.default.createFile(atPath: source.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: source)
+        try handle.truncate(atOffset: UInt64(size))
+        try handle.close()
+        let limit: Int64 = 64 * 1024 * 1024
+        var before = footprint()
+        XCTAssertEqual(try FileTransfers.digest(source).size, size)
+        XCTAssertLessThan(footprint() - before, limit, "hashing held the file in memory")
+        before = footprint()
+        _ = try FileCipher.create(keys).encryptFile(source, to: sealed)
+        XCTAssertLessThan(footprint() - before, limit, "sealing held the file in memory")
+        before = footprint()
+        XCTAssertEqual(try FileCipher.decryptFile(keys, source: sealed, to: back).size, size)
+        XCTAssertLessThan(footprint() - before, limit, "opening held the file in memory")
+    }
+
+    /// Sealing cut off part-way carries on from the chunks already written, to the same bytes as sealing in one go.
+    func testSealingCarriesOnFromAPartialCopy() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("plain"), whole = directory.appendingPathComponent("whole"), partial = directory.appendingPathComponent("partial")
+        let plain = content(E2ee.chunkSize * 2 + E2ee.chunkSize / 2, 7)
+        try plain.write(to: source)
+        let made = try FileCipher.create(keys).encryptFile(source, to: whole)
+        let stored = try Data(contentsOf: whole)
+        let older = Date(timeIntervalSinceNow: -60)
+        for cut in [E2ee.headerSize, E2ee.headerSize + E2ee.chunkSize + E2ee.tag + 1000, stored.count - 10, stored.count] {
+            try stored.prefix(cut).write(to: partial)
+            let resumed = try XCTUnwrap(try FileCipher.continueEncrypting(keys, source, into: partial, sourceModified: older))
+            XCTAssertEqual(try Data(contentsOf: partial), stored, "cut at \(cut)")
+            XCTAssertEqual(resumed.size, made.size)
+            XCTAssertEqual(resumed.hash, made.hash)
+        }
+        // Too short to hold a header, or older than its source: sealed again from the start.
+        try stored.prefix(10).write(to: partial)
+        XCTAssertNil(try FileCipher.continueEncrypting(keys, source, into: partial, sourceModified: older))
+        try stored.prefix(E2ee.headerSize + 100).write(to: partial)
+        XCTAssertNil(try FileCipher.continueEncrypting(keys, source, into: partial, sourceModified: Date(timeIntervalSinceNow: 60)))
+    }
+
     func testDamagedOrCutFilesFail() throws {
         let f = (v["smallFiles"] as! [[String: Any]])[0]
         let stored = hex(str(f, "stored"))

@@ -280,7 +280,8 @@ struct FileCipher {
     }
 
     /// Encrypts the whole file at `source` into `target`, header first; returns the stored size and SHA-256.
-    func encryptFile(_ source: URL, to target: URL) throws -> (size: Int64, hash: String) {
+    /// `plain` sees each chunk of the original as it is read, so a caller can hash it without reading the file again.
+    func encryptFile(_ source: URL, to target: URL, plain seen: ((Data) -> Void)? = nil) throws -> (size: Int64, hash: String) {
         let input = try FileHandle(forReadingFrom: source)
         defer { try? input.close() }
         let plainTotal = Int64(try input.seekToEnd())
@@ -296,9 +297,61 @@ struct FileCipher {
         for index in 0..<chunks {
             try Task.checkCancellation()
             let length = chunkPlainLength(plainTotal, index)
-            let plain = try input.read(upToCount: length) ?? Data()
-            guard plain.count == length else { throw SyncTransfers.Changed() }
-            try autoreleasepool { try emit(try encryptChunk(index, plain, last: index == chunks - 1)) }
+            // The read inside the pool too: it is autoreleased, and outside it the whole file piles up in memory.
+            try autoreleasepool {
+                let plain = try input.read(upToCount: length) ?? Data()
+                guard plain.count == length else { throw SyncTransfers.Changed() }
+                seen?(plain)
+                try emit(try encryptChunk(index, plain, last: index == chunks - 1))
+            }
+        }
+        if let extra = try input.read(upToCount: 1), !extra.isEmpty { throw SyncTransfers.Changed() }
+        return (written, E2ee.hex(Data(hash.finalize())))
+    }
+
+    /// Carries on sealing `source` into a `target` an earlier attempt left part-way (harbor0 was stopped while sealing a
+    /// long video): the header written first holds the key, so the whole chunks already there are kept and only the
+    /// rest is encrypted. Nil when `target` can't be carried on: missing, too short, another key, or older than `source`.
+    static func continueEncrypting(_ keys: AccountKeys, _ source: URL, into target: URL, sourceModified: Date) throws -> (size: Int64, hash: String)? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: target.path),
+              let have = (attributes[.size] as? NSNumber)?.int64Value, have >= Int64(E2ee.headerSize),
+              let modified = attributes[.modificationDate] as? Date, modified >= sourceModified else { return nil }
+        let output = try FileHandle(forUpdating: target)
+        defer { try? output.close() }
+        guard let head = try output.read(upToCount: E2ee.headerSize), let cipher = try? open(keys, header: head) else { return nil }
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        let plainTotal = Int64(try input.seekToEnd())
+        let chunks = cipher.chunkCount(plainTotal)
+        let span = Int64(cipher.chunkSize + E2ee.tag)
+        // The last chunk is always sealed again: it may be short, or cut off.
+        let done = min((have - Int64(E2ee.headerSize)) / span, chunks - 1)
+        var hash = SHA256()
+        hash.update(data: head)
+        var kept: Int64 = 0
+        while kept < done * span {
+            try Task.checkCancellation()
+            try autoreleasepool {
+                guard let data = try output.read(upToCount: Int(min(1 << 20, done * span - kept))), !data.isEmpty else { throw SyncTransfers.Changed() }
+                hash.update(data: data)
+                kept += Int64(data.count)
+            }
+        }
+        var written = Int64(E2ee.headerSize) + done * span
+        try output.truncate(atOffset: UInt64(written))
+        try output.seek(toOffset: UInt64(written))
+        try input.seek(toOffset: UInt64(done * Int64(cipher.chunkSize)))
+        for index in done..<chunks {
+            try Task.checkCancellation()
+            try autoreleasepool {
+                let length = cipher.chunkPlainLength(plainTotal, index)
+                let plain = try input.read(upToCount: length) ?? Data()
+                guard plain.count == length else { throw SyncTransfers.Changed() }
+                let sealed = try cipher.encryptChunk(index, plain, last: index == chunks - 1)
+                try output.write(contentsOf: sealed)
+                hash.update(data: sealed)
+                written += Int64(sealed.count)
+            }
         }
         if let extra = try input.read(upToCount: 1), !extra.isEmpty { throw SyncTransfers.Changed() }
         return (written, E2ee.hex(Data(hash.finalize())))
@@ -323,9 +376,9 @@ struct FileCipher {
         for index in 0..<chunks {
             try Task.checkCancellation()
             let length = cipher.chunkPlainLength(plainTotal, index) + E2ee.tag
-            let sealed = try input.read(upToCount: length) ?? Data()
-            guard sealed.count == length else { throw E2eeError(code: "CORRUPT", message: "The downloaded file is incomplete.") }
             try autoreleasepool {
+                let sealed = try input.read(upToCount: length) ?? Data()
+                guard sealed.count == length else { throw E2eeError(code: "CORRUPT", message: "The downloaded file is incomplete.") }
                 let plain = try cipher.decryptChunk(index, sealed, last: index == chunks - 1)
                 try output.write(contentsOf: plain)
                 hash.update(data: plain)

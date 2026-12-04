@@ -181,9 +181,11 @@ enum ZipDrive {
         var remaining = file.compressedSize
         if file.method == 0 {
             while remaining > 0 {
-                let chunk = try handle.read(upToCount: Int(min(remaining, 1 << 20))) ?? Data()
-                guard !chunk.isEmpty else { throw damaged }
-                try output.write(contentsOf: chunk); remaining -= Int64(chunk.count)
+                try autoreleasepool {
+                    let chunk = try handle.read(upToCount: Int(min(remaining, 1 << 20))) ?? Data()
+                    guard !chunk.isEmpty else { throw damaged }
+                    try output.write(contentsOf: chunk); remaining -= Int64(chunk.count)
+                }
             }
             return
         }
@@ -196,10 +198,12 @@ enum ZipDrive {
         }
         var written: Int64 = 0
         do {
-            while let data = try filter.readData(ofLength: 1 << 20), !data.isEmpty {
+            while try autoreleasepool(invoking: { () throws -> Bool in
+                guard let data = try filter.readData(ofLength: 1 << 20), !data.isEmpty else { return false }
                 try Task.checkCancellation()
                 try output.write(contentsOf: data); written += Int64(data.count)
-            }
+                return true
+            }) {}
         } catch is CancellationError { throw CancellationError() }
         catch { throw ZipError(message: "This file in the archive is damaged and can’t be opened.") }
         guard written == file.size else { throw ZipError(message: "This file in the archive is damaged and can’t be opened.") }

@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import UniformTypeIdentifiers
 
 struct UploadStatus: Decodable {
@@ -124,6 +125,30 @@ enum SyncTransfers {
         return directory.appendingPathComponent(operationId)
     }
     static func discardSealed(_ state: UploadState) { try? FileManager.default.removeItem(at: sealedCopy(state.operationId)) }
+    /// Removes sealed copies that no queued upload will resume, left by uploads that failed before finishing.
+    /// Safe for any copy: an upload whose sealed copy is gone seals the file again. Recent ones are kept, as an
+    /// upload may be sealing or sending one right now.
+    static func sweepSealed(keeping operationIds: Set<String>, olderThan age: TimeInterval = 600) {
+        let directory = sealedCopy("sweep").deletingLastPathComponent()
+        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+        let cutoff = Date().addingTimeInterval(-age)
+        for file in files where !operationIds.contains(file.lastPathComponent) {
+            let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            if modified < cutoff { try? FileManager.default.removeItem(at: file) }
+        }
+    }
+
+    /// Removes working files left in tmp by a harbor0 that iOS stopped mid-transfer: photo exports, part copies and
+    /// restores, a gigabyte or more each for a long video. Only old ones, as a transfer may be using a recent one.
+    static func sweepScratch(olderThan age: TimeInterval = 3600) {
+        let directory = FileManager.default.temporaryDirectory
+        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+        let cutoff = Date().addingTimeInterval(-age)
+        for file in files where ["HarborPhotos-", "HarborSync-", "HarborPhotoRestore-"].contains(where: file.lastPathComponent.hasPrefix) {
+            let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            if modified < cutoff { try? FileManager.default.removeItem(at: file) }
+        }
+    }
 
     static func upload(api: HarborAPI, file: URL, name: String, parentId: String?, state: inout UploadState,
                        persist: (UploadState) -> Void, existing: (itemId: String, revision: Int)? = nil,
@@ -133,27 +158,39 @@ enum SyncTransfers {
         guard let info = try LocalInfo.of(file), info.kind == .file else { throw CocoaError(.fileNoSuchFile) }
         let keys = try api.transferKeys.forUpload()
         let sealed = sealedCopy(state.operationId)
-        // A changed file, encryption turned on or off, or a lost sealed copy starts over.
+        // A changed file, encryption turned on or off, or a lost sealed copy starts over. A fresh state keeps its id:
+        // a caller that saved it (photo backup) finds the sealed copy under it next time.
         let lostSeal = keys != nil && state.uploadId != nil && (state.sealedSize == nil || (try? LocalInfo.of(sealed))?.size != state.sealedSize)
-        if (state.mtime != nil && (state.mtime != info.mtime || state.size != info.size)) || (state.encrypted == true) != (keys != nil) || lostSeal {
+        let begun = state.uploadId != nil || state.sealedSize != nil
+        if (state.mtime != nil && (state.mtime != info.mtime || state.size != info.size)) || (begun && (state.encrypted == true) != (keys != nil)) || lostSeal {
             if let uploadId = state.uploadId { let _: EmptyResponse? = try? await api.request("/v1/uploads/\(uploadId)", method: "DELETE") }
             discardSealed(state)
             state = UploadState(operationId: UUID().uuidString.lowercased())
         }
         state.mtime = info.mtime
         state.size = info.size
-        if state.hash == nil { state.hash = try hash(file) }
         var source = file
         if let keys {
             let target = sealedCopy(state.operationId)
             if state.sealedSize == nil || (try? LocalInfo.of(target))?.size != state.sealedSize {
-                let result = try FileCipher.create(keys).encryptFile(file, to: target)
+                let result: (size: Int64, hash: String)
+                if state.sealedSize == nil,
+                   let resumed = try FileCipher.continueEncrypting(keys, file, into: target, sourceModified: Date(timeIntervalSince1970: info.mtime / 1000)) {
+                    // Sealing stopped part-way last time: carried on rather than written again from the start.
+                    result = resumed
+                } else {
+                    // The original's hash comes from the same read that seals it: one pass over the file, not two.
+                    var plain: SHA256? = state.hash == nil ? SHA256() : nil
+                    result = try FileCipher.create(keys).encryptFile(file, to: target) { plain?.update(data: $0) }
+                    if let plain { state.hash = plain.finalize().map { String(format: "%02x", $0) }.joined() }
+                }
                 state.sealedSize = result.size
                 state.storedHash = result.hash
             }
             state.encrypted = true
             source = target
         }
+        if state.hash == nil { state.hash = try hash(file) }
         persist(state)
         // A freshly created upload has no parts yet; only a resumed one needs its server status.
         var created = false
@@ -176,6 +213,10 @@ enum SyncTransfers {
                 let format = ISO8601DateFormatter()
                 format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
                 body["modifiedAt"] = format.string(from: Date(timeIntervalSince1970: info.mtime / 1000))
+                if let made = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.creationDate] as? Date,
+                   made.timeIntervalSince1970 > 0 {
+                    body["fileCreatedAt"] = format.string(from: made)
+                }
             }
             let result: UploadResponse = try await api.request(backup.map { "/v1/backups/\($0.rootId)/runs/\($0.runId)/uploads" } ?? "/v1/uploads",
                                                                method: "POST", body: body)
@@ -212,20 +253,27 @@ enum SyncTransfers {
         defer { try? FileManager.default.removeItem(at: scratch) }
         for number in 1...count where !done.contains(number) {
             try Task.checkCancellation()
-            try handle.seek(toOffset: UInt64(Int64(number - 1) * partSize))
-            FileManager.default.createFile(atPath: scratch.path, contents: nil)
-            let output = try FileHandle(forWritingTo: scratch)
-            var remaining = bytes(number)
-            do {
-                while remaining > 0 {
-                    guard let data = try handle.read(upToCount: Int(min(remaining, 1024 * 1024))), !data.isEmpty else {
-                        throw APIError(status: 0, message: "File changed during upload. Retry to preserve the latest content.")
+            // A file of one part (most photos) is sent as it is; only parts of a larger file are copied out of it.
+            let partFile = count == 1 ? source : scratch
+            if count > 1 {
+                try handle.seek(toOffset: UInt64(Int64(number - 1) * partSize))
+                FileManager.default.createFile(atPath: scratch.path, contents: nil)
+                let output = try FileHandle(forWritingTo: scratch)
+                var remaining = bytes(number)
+                do {
+                    while remaining > 0 {
+                        // Released chunk by chunk (see FileTransfers.digest).
+                        try autoreleasepool {
+                            guard let data = try handle.read(upToCount: Int(min(remaining, 1024 * 1024))), !data.isEmpty else {
+                                throw APIError(status: 0, message: "File changed during upload. Retry to preserve the latest content.")
+                            }
+                            try output.write(contentsOf: data)
+                            remaining -= Int64(data.count)
+                        }
                     }
-                    try output.write(contentsOf: data)
-                    remaining -= Int64(data.count)
-                }
-                try output.close()
-            } catch { try? output.close(); throw error }
+                    try output.close()
+                } catch { try? output.close(); throw error }
+            }
             var etag: String?
             for attempt in 0..<3 {
                 do {
@@ -237,8 +285,8 @@ enum SyncTransfers {
                     request.timeoutInterval = 300
                     let sent: (Int64) -> Void = { [base = loaded] bytes in progress?(base + bytes, size) }
                     let response: URLResponse = BackgroundUploads.available && !BackgroundUploads.awake
-                        ? try await BackgroundUploads.shared.upload(request, fromFile: scratch, sent: sent)
-                        : try await storage.upload(for: request, fromFile: scratch, delegate: SentBytes(sent)).1
+                        ? try await BackgroundUploads.shared.upload(request, fromFile: partFile, sent: sent)
+                        : try await storage.upload(for: request, fromFile: partFile, delegate: SentBytes(sent)).1
                     guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
                           let value = http.value(forHTTPHeaderField: "ETag"), !value.isEmpty else {
                         throw APIError(status: 0, message: "Storage upload failed. It will resume automatically.")

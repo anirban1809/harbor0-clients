@@ -34,6 +34,15 @@ struct PhotoBackupState: Codable, Equatable {
     struct Saved: Codable, Equatable { var asset: String; var mtime: Double; var itemId: String; var revision: Int }
 }
 
+/// Photos whose upload was under way when harbor0 stopped, and the run they went in. Each keeps its exported file
+/// and sealed copy, so the next run carries on from the parts already sent instead of exporting and sealing it again:
+/// a long video took minutes and gigabytes of writes each time, and might never finish between two openings.
+struct PhotoResume: Codable, Equatable {
+    var run: String?
+    var uploads: [String: Upload] = [:]
+    struct Upload: Codable, Equatable { var asset: String; var mtime: Double; var staged: String; var runId: String; var upload: UploadState }
+}
+
 /// One asset as a backup path. Scans read only PhotoKit metadata; the bytes are exported on upload.
 struct PhotoEntry: Equatable {
     let asset: String
@@ -145,9 +154,65 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
         let key = E2ee.sha256Hex(Data((api.baseURL.absoluteString + "\n" + userId).utf8)).prefix(16)
         return support.appendingPathComponent("\(key).json")
     }
+    /// Saves the state off the main thread, in order. It holds every photo in the library, megabytes for a large
+    /// one: encoding and writing it after each photo of a run kept the main thread busy and doubled the disk writes.
     private func persist() {
-        guard let userId, let state, let data = try? JSONEncoder().encode(state) else { return }
-        try? data.write(to: file(userId), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        guard let userId, let state else { return }
+        lastPersist = Date()
+        let target = file(userId)
+        Self.writer.async {
+            guard let data = try? JSONEncoder().encode(state) else { return }
+            try? data.write(to: target, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+    }
+    private static let writer = DispatchQueue(label: "app.harbor0.photos.state", qos: .utility)
+    private var lastPersist = Date.distantPast
+    /// During a run, saved photos are written at most every few seconds; the run's end and leaving harbor0 write
+    /// the rest. A photo lost to a crash in between is matched by name next run and saved as a new version.
+    private func persistSoon() { if Date().timeIntervalSince(lastPersist) >= 5 { persist() } }
+
+    private var resume = PhotoResume()
+    /// Sealed copies a photo upload will carry on with: kept when stale copies are swept.
+    var resumingUploads: Set<String> { Set(resume.uploads.values.map(\.upload.operationId)) }
+    private func resumeFile(_ userId: String) -> URL {
+        let state = file(userId)
+        return state.deletingLastPathComponent().appendingPathComponent(state.deletingPathExtension().lastPathComponent + "-resume.json")
+    }
+    private func persistResume() {
+        guard let userId else { return }
+        let resume = resume, target = resumeFile(userId)
+        Self.writer.async {
+            guard let data = try? JSONEncoder().encode(resume) else { return }
+            try? data.write(to: target, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+    }
+    /// Where photos wait between export and upload. Caches: iOS may clear it when space runs low, and a photo whose
+    /// file is gone is simply exported again.
+    nonisolated static let staging: URL = {
+        let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("HarborPhotoStaging", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }()
+    /// Drops a photo's kept upload: its exported file and sealed copy.
+    private func forget(_ path: String) {
+        guard let held = resume.uploads.removeValue(forKey: path) else { return }
+        try? FileManager.default.removeItem(at: Self.staging.appendingPathComponent(held.staged))
+        SyncTransfers.discardSealed(held.upload)
+        persistResume()
+    }
+    /// An upload's progress as it goes; only a new upload or seal is written, as the server keeps the parts sent.
+    private func recordUpload(_ path: String, _ upload: UploadState, runId: String) {
+        // An upload SyncTransfers started over (its file changed, say) takes the place of the one held.
+        guard let held = resume.uploads[path], held.upload.operationId == upload.operationId || held.upload.uploadId == nil else { return }
+        resume.uploads[path]?.upload = upload
+        resume.uploads[path]?.runId = runId
+        if held.upload.uploadId != upload.uploadId || held.upload.sealedSize != upload.sealedSize { persistResume() }
+    }
+    /// Worth carrying on with next run: harbor0 stopped, the connection dropped or the server was busy.
+    nonisolated static func resumable(_ error: Error) -> Bool {
+        if error is CancellationError || error.isNetwork || error is URLError { return true }
+        if let error = error as? APIError { return error.status >= 500 || error.status == 429 || error.code == "BACKUP_RUN_CLOSED" }
+        return false
     }
 
     /// Loads this account's photo backup, if it has one, and starts watching the library.
@@ -155,6 +220,7 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
         guard self.userId != userId else { return }
         self.userId = userId
         state = (try? Data(contentsOf: file(userId))).flatMap { try? JSONDecoder().decode(PhotoBackupState.self, from: $0) }
+        resume = (try? Data(contentsOf: resumeFile(userId))).flatMap { try? JSONDecoder().decode(PhotoResume.self, from: $0) } ?? PhotoResume()
         access = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         if state != nil && allowed && !observing { PHPhotoLibrary.shared().register(self); observing = true }
         schedule(after: 2)
@@ -163,7 +229,7 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
         task?.cancel(); task = nil
         restoreLoop?.cancel(); restoreLoop = nil
         if observing { PHPhotoLibrary.shared().unregisterChangeObserver(self); observing = false }
-        userId = nil; state = nil; progress = nil; pending = 0
+        userId = nil; state = nil; progress = nil; pending = 0; resume = PhotoResume()
     }
     var allowed: Bool { access == .authorized || access == .limited }
     /// Asks iOS for access where it hasn't been asked yet (after a reinstall, say); Settings has no switch until then.
@@ -186,7 +252,7 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
             }
         }
     }
-    func background() { restoreLoop?.cancel(); restoreLoop = nil }
+    func background() { restoreLoop?.cancel(); restoreLoop = nil; persist() }
 
     nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
         // New photos start a pass a little later, so a burst of shots goes in one run.
@@ -234,7 +300,9 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
         guard let state else { return }
         if remove { let _: EmptyResponse = try await api.request("/v1/backups/\(state.backupId)", method: "DELETE") }
         task?.cancel()
-        if let userId { try? FileManager.default.removeItem(at: file(userId)) }
+        for path in Array(resume.uploads.keys) { forget(path) }
+        resume.run = nil
+        if let userId { try? FileManager.default.removeItem(at: file(userId)); try? FileManager.default.removeItem(at: resumeFile(userId)) }
         self.state = nil; pending = 0; progress = nil
     }
 
@@ -267,13 +335,16 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
         }
         var list: [(asset: String, album: String, name: String, mtime: Double, video: Bool)] = []
         PHAsset.fetchAssets(with: options).enumerateObjects { asset, _, _ in
-            let album = albumOf[asset.localIdentifier] ?? "Camera"
-            if excluded.contains(PhotoPaths.safe(album)) { return }
-            let resources = PHAssetResource.assetResources(for: asset)
-            let original = resources.first { $0.type == .photo || $0.type == .video || $0.type == .fullSizePhoto } ?? resources.first
-            let name = original?.originalFilename ?? "\(asset.localIdentifier.prefix(8)).\(asset.mediaType == .video ? "mov" : "jpg")"
-            let date = asset.modificationDate ?? asset.creationDate ?? Date(timeIntervalSince1970: 0)
-            list.append((asset.localIdentifier, album, name, (date.timeIntervalSince1970 * 1000).rounded(), asset.mediaType == .video))
+            // Each asset's PhotoKit objects are released as it goes, not held for the whole library.
+            autoreleasepool {
+                let album = albumOf[asset.localIdentifier] ?? "Camera"
+                if excluded.contains(PhotoPaths.safe(album)) { return }
+                let resources = PHAssetResource.assetResources(for: asset)
+                let original = resources.first { $0.type == .photo || $0.type == .video || $0.type == .fullSizePhoto } ?? resources.first
+                let name = original?.originalFilename ?? "\(asset.localIdentifier.prefix(8)).\(asset.mediaType == .video ? "mov" : "jpg")"
+                let date = asset.modificationDate ?? asset.creationDate ?? Date(timeIntervalSince1970: 0)
+                list.append((asset.localIdentifier, album, name, (date.timeIntervalSince1970 * 1000).rounded(), asset.mediaType == .video))
+            }
         }
         return (PhotoPaths.layout(list), ["Camera"] + albums.sorted())
     }
@@ -294,12 +365,12 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
     nonisolated static func sizes(_ entries: [PhotoEntry]) -> [String: Int64] {
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: entries.map(\.asset), options: nil)
         var out: [String: Int64] = [:]
-        assets.enumerateObjects { asset, _, _ in
+        assets.enumerateObjects { asset, _, _ in autoreleasepool {
             let resources = PHAssetResource.assetResources(for: asset)
             let original = resources.first { $0.type == .fullSizePhoto || $0.type == .fullSizeVideo } ?? resources.first { $0.type == .photo || $0.type == .video } ?? resources.first
             if let size = original?.value(forKey: "fileSize") as? Int64 { out[asset.localIdentifier] = size }
             else if let size = (original?.value(forKey: "fileSize") as? NSNumber)?.int64Value { out[asset.localIdentifier] = size }
-        }
+        } }
         return out
     }
 
@@ -411,7 +482,10 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = true
         try await PHAssetResourceManager.default().writeData(for: resource, toFile: target, options: options)
-        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: entry.mtime / 1000)], ofItemAtPath: target.path)
+        var dates: [FileAttributeKey: Any] = [.modificationDate: Date(timeIntervalSince1970: entry.mtime / 1000)]
+        // When the photo was taken, which the upload sends as the file's creation time.
+        if let taken = asset.creationDate { dates[.creationDate] = taken }
+        try FileManager.default.setAttributes(dates, ofItemAtPath: target.path)
     }
 
     /// One pass: scan, then upload what's new or changed in a backup run. With a deadline (background time), no new
@@ -445,27 +519,50 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
                 current.lastError = error.localizedDescription; state = current; persist(); return
             }
         }
-        let changed = scan.entries.filter { entry in current.saved[entry.path].map { $0.asset != entry.asset || $0.mtime != entry.mtime } ?? true }
+        var changed = scan.entries.filter { entry in current.saved[entry.path].map { $0.asset != entry.asset || $0.mtime != entry.mtime } ?? true }
+        // Kept uploads of photos no longer waiting (saved, deleted, changed or left out) go, as do files nothing keeps.
+        let waiting = Dictionary(changed.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
+        for (path, held) in resume.uploads where waiting[path].map({ $0.asset != held.asset || $0.mtime != held.mtime }) ?? true { forget(path) }
+        let kept = Set(resume.uploads.values.map(\.staged))
+        for file in (try? FileManager.default.contentsOfDirectory(at: Self.staging, includingPropertiesForKeys: nil)) ?? [] where !kept.contains(file.lastPathComponent) {
+            try? FileManager.default.removeItem(at: file)
+        }
+        // A photo part-way up goes first, carrying on where it stopped.
+        changed = changed.filter { resume.uploads[$0.path] != nil } + changed.filter { resume.uploads[$0.path] == nil }
         pending = changed.count
         guard !changed.isEmpty else {
+            // A run left open when harbor0 stopped is closed once nothing is waiting.
+            if let run = resume.run {
+                let _: EmptyResponse? = try? await api.request("/v1/backups/\(current.backupId)/runs/\(run)/complete", method: "POST", body: [:])
+                resume.run = nil; persistResume()
+            }
             current.lastRunAt = SyncClock.iso(); current.lastError = nil; state = current; persist(); return
         }
         let url = "/v1/backups/\(current.backupId)"
-        let runId = UUID().uuidString.lowercased()
+        var runId = resume.run ?? UUID().uuidString.lowercased()
         do {
             // Planned totals, so the run's progress shows on the web and in the console.
             let sizes = await Task.detached(priority: .utility) { Self.sizes(changed) }.value
-            let _: EmptyResponse = try await api.request("\(url)/runs", method: "POST", body: [
-                "id": runId, "trigger": manual ? "MANUAL" : "AUTOMATIC", "plannedFileCount": changed.count,
-                "plannedSizeBytes": changed.reduce(Int64(0)) { $0 + (sizes[$1.asset] ?? 0) }])
+            struct Started: Decodable { struct Run: Decodable { let state: String }; let run: Run }
+            func start(_ id: String) async throws -> Started {
+                try await api.request("\(url)/runs", method: "POST", body: [
+                    "id": id, "trigger": manual ? "MANUAL" : "AUTOMATIC", "plannedFileCount": changed.count,
+                    "plannedSizeBytes": changed.reduce(Int64(0)) { $0 + (sizes[$1.asset] ?? 0) }])
+            }
+            // A run harbor0 stopped in is carried on, so the uploads made in it can finish; a closed one isn't.
+            if try await start(runId).run.state != "RUNNING" {
+                runId = UUID().uuidString.lowercased()
+                _ = try await start(runId)
+            }
+            resume.run = runId
+            persistResume()
             var failure: String?
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("HarborPhotos-\(runId)", isDirectory: true)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
             // A few photos at a time: most are small, and each spends seconds on the server's steps around its bytes.
             var next = 0
             var done = 0
             var stopped = false
+            var repeated = 0
+            var repeatedCode: String?
             progress = (0, changed.count)
             await withTaskGroup(of: (PhotoEntry, Result<DriveItem, Error>).self) { group in
                 @MainActor func start() async -> Bool {
@@ -490,8 +587,10 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
                     let backupId = current.backupId
                     sending[entry.path] = 0
                     // Its share of the bar is dropped with done += 1 below, so the progress never goes back between the two.
-                    group.addTask { @MainActor [self] in
-                        do { return (entry, .success(try await save(entry, parent: parent!, known: known, backupId: backupId, runId: runId, directory: directory))) }
+                    // At utility priority: iOS then puts the export, sealing and copying behind everything else the
+                    // iPhone is reading and writing, rather than letting a backup's disk traffic stall the whole phone.
+                    group.addTask(priority: .utility) { @MainActor [self] in
+                        do { return (entry, .success(try await save(entry, parent: parent!, known: known, backupId: backupId, runId: runId))) }
                         catch { return (entry, .failure(error)) }
                     }
                     return true
@@ -502,13 +601,22 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
                     case .success(let item):
                         current.saved[entry.path] = .init(asset: entry.asset, mtime: entry.mtime, itemId: item.id, revision: item.revision ?? 1)
                         state = current
-                        persist()
+                        persistSoon()
                     case .failure(let error as APIError) where ["STORAGE_QUOTA_EXCEEDED", "E2EE_LOCKED", "BACKUP_DISCONNECTED"].contains(error.code ?? ""):
                         // Nothing more can be saved in this run.
                         failure = error.message
                         stopped = true
                     case .failure(is CancellationError): stopped = true
                     case .failure(let error): failure = "\(entry.path): \(error.localizedDescription)"
+                    }
+                    // The same refusal for photo after photo is about this app or account, not those photos: stop
+                    // rather than export and seal the whole library again just to be refused.
+                    if case .failure(let error as APIError) = result, error.status >= 400, error.status < 500, let code = error.code {
+                        repeated = code == repeatedCode ? repeated + 1 : 1
+                        repeatedCode = code
+                        if repeated >= 5 { stopped = true }
+                    } else {
+                        repeated = 0; repeatedCode = nil
                     }
                     done += 1
                     sending[entry.path] = nil
@@ -518,6 +626,8 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
                 }
             }
             let _: EmptyResponse = try await api.request("\(url)/runs/\(runId)/complete", method: "POST", body: failure.map { ["error": String($0.prefix(2000))] } ?? [:])
+            resume.run = nil
+            persistResume()
             current.lastRunAt = SyncClock.iso()
             current.lastError = failure
         } catch {
@@ -530,13 +640,29 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
     /// Photos sent at once.
     static let concurrentPhotos = 3
 
-    /// Exports one photo, uploads it and records it in the run; the caller saves it in this iPhone's state.
-    private func save(_ entry: PhotoEntry, parent: String, known: PhotoBackupState.Saved?, backupId: String, runId: String, directory: URL) async throws -> DriveItem {
-        let staged = directory.appendingPathComponent(UUID().uuidString + "-" + SyncPaths.basename(entry.path))
-        try await Self.export(entry, to: staged)
-        defer { try? FileManager.default.removeItem(at: staged) }
+    /// Exports one photo, uploads it and records it in the run; the caller saves it in this iPhone's state. A photo
+    /// whose upload stopped part-way carries on with the file and sealed copy it kept.
+    private func save(_ entry: PhotoEntry, parent: String, known: PhotoBackupState.Saved?, backupId: String, runId: String) async throws -> DriveItem {
         let name = SyncPaths.basename(entry.path)
-        var upload = UploadState(operationId: UUID().uuidString.lowercased())
+        let staged: URL
+        var upload: UploadState
+        if let held = resume.uploads[entry.path], held.asset == entry.asset, held.mtime == entry.mtime,
+           FileManager.default.fileExists(atPath: Self.staging.appendingPathComponent(held.staged).path) {
+            staged = Self.staging.appendingPathComponent(held.staged)
+            upload = held.upload
+            // An upload belongs to its run: one from a run that has closed starts again, from the same sealed copy.
+            if held.runId != runId { upload.uploadId = nil; upload.partSize = nil; upload.parts = nil }
+        } else {
+            forget(entry.path)
+            staged = Self.staging.appendingPathComponent(UUID().uuidString + "-" + name)
+            do { try await Self.export(entry, to: staged) }
+            catch { try? FileManager.default.removeItem(at: staged); throw error }
+            upload = UploadState(operationId: UUID().uuidString.lowercased())
+        }
+        resume.uploads[entry.path] = .init(asset: entry.asset, mtime: entry.mtime, staged: staged.lastPathComponent, runId: runId, upload: upload)
+        persistResume()
+        let path = entry.path
+        let record: (UploadState) -> Void = { [weak self] state in Task { @MainActor in self?.recordUpload(path, state, runId: runId) } }
         let item: DriveItem
         let sent: (Int64, Int64) -> Void = { [weak self] loaded, total in
             Task { @MainActor in
@@ -546,14 +672,27 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
             }
         }
         do {
-            item = try await SyncTransfers.upload(api: api, file: staged, name: name, parentId: parent, state: &upload, persist: { _ in },
-                                                  existing: known.map { ($0.itemId, $0.revision) }, backup: (backupId, runId), progress: sent)
-        } catch let error as APIError where error.code == "NAME_CONFLICT" && known == nil {
-            // Saved by an earlier setup on this iPhone: keep it rather than upload it again if it matches.
-            guard let existing = try await child(parent, name) else { throw error }
-            item = try await SyncTransfers.upload(api: api, file: staged, name: name, parentId: parent, state: &upload, persist: { _ in },
-                                                  existing: (existing.id, existing.revision ?? 1), backup: (backupId, runId), progress: sent)
+            do {
+                item = try await SyncTransfers.upload(api: api, file: staged, name: name, parentId: parent, state: &upload, persist: record,
+                                                      existing: known.map { ($0.itemId, $0.revision) }, backup: (backupId, runId), progress: sent)
+            } catch let error as APIError where error.code == "NAME_CONFLICT" && known == nil {
+                // Saved by an earlier setup on this iPhone: keep it rather than upload it again if it matches.
+                guard let existing = try await child(parent, name) else { throw error }
+                item = try await SyncTransfers.upload(api: api, file: staged, name: name, parentId: parent, state: &upload, persist: record,
+                                                      existing: (existing.id, existing.revision ?? 1), backup: (backupId, runId), progress: sent)
+            }
+        } catch {
+            // Kept for the next run when it may well succeed then; anything else starts over from the library.
+            if Self.resumable(error), resume.uploads[path] != nil {
+                resume.uploads[path]?.upload = upload
+                persistResume()
+            } else {
+                forget(path)
+                SyncTransfers.discardSealed(upload)
+            }
+            throw error
         }
+        forget(path)
         let _: EmptyResponse = try await api.request("/v1/backups/\(backupId)/runs/\(runId)/files", method: "POST", body: [
             "relativePath": entry.path, "itemId": item.id, "versionId": item.currentVersionId ?? "", "sizeBytes": item.sizeBytes,
             "modifiedAt": SyncClock.iso(Date(timeIntervalSince1970: entry.mtime / 1000)), "savedAt": SyncClock.iso()])
@@ -626,7 +765,7 @@ struct PhotoBackupSheet: View {
                         .font(TypeScale.xs).foregroundStyle(tokens.text2).fixedSize(horizontal: false, vertical: true)
                     if let error { AlertBanner(tone: .danger, text: error) }
                     SheetActions {
-                        Button(busy ? "Setting up…" : "Allow access and back up") {
+                        Button(busy ? "Setting up…" : "Continue") {
                             busy = true; error = nil
                             Task {
                                 defer { busy = false }

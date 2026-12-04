@@ -110,6 +110,8 @@ final class FileProviderSession {
 
     func upload(_ url: URL, name: String, parentID: String?, existing: DriveItem?, progress: @escaping (Double) -> Void) async throws -> DriveItem {
         var state = UploadState(operationId: UUID().uuidString.lowercased())
+        // Not resumed later, so the sealed copy goes whether the upload finished or not.
+        defer { SyncTransfers.discardSealed(state) }
         return try await SyncTransfers.upload(api: ready(), file: url, name: name, parentId: parentID, state: &state, persist: { _ in },
                                               existing: existing.map { ($0.id, $0.revision ?? 1) },
                                               progress: { loaded, total in progress(total > 0 ? Double(loaded) / Double(total) : 1) })
