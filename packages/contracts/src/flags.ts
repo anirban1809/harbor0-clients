@@ -129,6 +129,10 @@ export const featureFlags = {
       NUDGE_SENT: 'Sent the checkout reminder',
     },
   },
+  'fullscreen-previews': {
+    description:
+      'Full-screen previews of images, videos and PDFs on the web, with a file information panel.',
+  },
 } as const satisfies Record<string, FlagDefinition>;
 type FlagDefinition = {
   /** What staff see for it in the console. */

@@ -129,3 +129,152 @@
   width: 100%;
   height: 100%;
 }
+
+/* The tray's full-screen button sits left of its close button. */
+.drawer-actions {
+  position: absolute;
+  top: 14px;
+  right: 46px;
+  display: flex;
+  gap: 2px;
+}
+.drawer:has(.drawer-actions) .dialog-header {
+  padding-right: 64px;
+}
+.file-preview-image[data-action='expand'],
+.file-preview-image[data-action='zoom-in'] {
+  cursor: zoom-in;
+}
+.file-preview-image[data-action='zoom-out'] {
+  cursor: zoom-out;
+}
+
+/* Full-screen viewer: the file fills the window, its details fold away on the right. */
+.file-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  background: #0a0a0b;
+  color: var(--foreground);
+  transition: opacity 160ms ease;
+}
+.file-viewer[data-starting-style],
+.file-viewer[data-ending-style] {
+  opacity: 0;
+}
+.file-viewer-bar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding: max(8px, env(safe-area-inset-top)) 12px 8px 20px;
+  border-bottom: 1px solid var(--line);
+  background: var(--background);
+}
+.file-viewer-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-viewer-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 2px;
+}
+.file-viewer-main {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.file-viewer-stage {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  padding: 16px;
+}
+.file-viewer-details {
+  flex-shrink: 0;
+  width: 320px;
+  padding: 20px;
+  overflow-y: auto;
+  border-left: 1px solid var(--line);
+  background: var(--background);
+}
+.file-viewer-details[hidden] {
+  display: none;
+}
+.file-viewer-details h3 {
+  margin-bottom: 12px;
+}
+.file-preview-body.is-full {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  overflow: auto;
+}
+.file-preview-body.is-full .file-preview-image,
+.file-preview-body.is-full .file-preview-video {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 0;
+}
+.file-preview-body.is-full .file-preview-video {
+  width: auto;
+  min-width: min(100%, 480px);
+}
+/* At its own size the image scrolls from its top-left corner. */
+.file-preview-body.is-full:has(.is-zoomed) {
+  display: block;
+}
+.file-preview-body.is-full .file-preview-image.is-zoomed {
+  max-width: none;
+  max-height: none;
+}
+.file-preview-body.is-full .file-preview-pdf {
+  flex: 1;
+  align-self: stretch;
+  min-height: 0;
+}
+.file-preview-body.is-full .file-preview-pdf-pages {
+  flex: 1;
+  max-height: none;
+  width: min(100%, 960px);
+  margin: 0 auto;
+  background: transparent;
+}
+.file-preview-body.is-full .file-preview-pdf-toolbar {
+  width: min(100%, 960px);
+  margin: 0 auto;
+}
+.file-preview-body.is-full .file-preview-message,
+.file-preview-body.is-full .file-preview-loading {
+  min-width: min(100%, 420px);
+}
+@media (max-width: 760px) {
+  /* Phones lay the details over the file rather than squeezing it. */
+  .file-viewer-stage {
+    padding: 0;
+  }
+  .file-viewer-details {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: auto;
+    max-height: 50dvh;
+    padding-bottom: max(20px, env(safe-area-inset-bottom));
+    border-top: 1px solid var(--line);
+    border-left: 0;
+    box-shadow: var(--shadow-pop);
+  }
+}

@@ -73,11 +73,14 @@ export function Drawer({
   className,
   finalFocus,
   footer,
+  actions,
   closeLabel,
   modal = true,
   children,
 }: Shared & {
   footer?: ReactNode;
+  /** Icon buttons shown beside the close button. */
+  actions?: ReactNode;
   closeLabel?: string;
   /** Non-modal drawers leave the page interactive and stay open on outside clicks. */
   modal?: boolean;
@@ -95,6 +98,7 @@ export function Drawer({
           <Header title={title} description={description} />
           <div className="drawer-body">{children}</div>
           {footer && <div className="drawer-footer">{footer}</div>}
+          {actions && <div className="drawer-actions">{actions}</div>}
           <Close label={closeLabel} />
         </Base.Popup>
       </Base.Portal>

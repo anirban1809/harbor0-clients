@@ -145,7 +145,8 @@ export function PdfPreview({
   read: ReadRange | undefined;
   size: number;
   name: string;
-  onReady: () => void;
+  /** Called once the document opens, with its page count. */
+  onReady: (pages: number) => void;
   onError: (message?: string) => void;
 }) {
   const [doc, setDoc] = useState<PDFDocumentProxy>();
@@ -207,7 +208,7 @@ export function PdfPreview({
           if (cancelled) return;
           setRatio(first.height / first.width);
           setDoc(loaded);
-          onReady();
+          onReady(loaded.numPages);
         } catch (e) {
           if (cancelled) return;
           onError(

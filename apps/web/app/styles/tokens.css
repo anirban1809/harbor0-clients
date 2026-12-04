@@ -89,7 +89,8 @@
   --on: var(--card-foreground);
 }
 .main-shell,
-.auth-form {
+.auth-form,
+.file-viewer {
   --surface: var(--background);
   --on: var(--foreground);
 }
@@ -103,7 +104,8 @@
 .drawer,
 .floating-card,
 .main-shell,
-.auth-form {
+.auth-form,
+.file-viewer {
   --text: var(--on);
   --text-2: color-mix(in oklab, var(--on) 66%, var(--surface));
   --text-3: color-mix(in oklab, var(--on) 50%, var(--surface));
