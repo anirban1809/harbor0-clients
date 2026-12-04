@@ -145,6 +145,11 @@ const retryDelay = (attempts: number) => Math.min(300_000, 2000 * 2 ** Math.min(
 // local edits, remote changes and wake() return to the fast rate.
 export const REMOTE_POLL_MIN = 2000;
 export const REMOTE_POLL_MAX = 30_000;
+// A long run of busy checks (a copy into the WebDAV drive brings back every file it uploads,
+// another computer saving thousands of files) is checked this often once BUSY_STREAK checks in a
+// row found changes, rather than every REMOTE_POLL_MIN for as long as it lasts.
+export const REMOTE_POLL_BUSY = 10_000;
+export const BUSY_STREAK = 5;
 // With live updates connected, polling is only a safety net for missed messages.
 export const REMOTE_POLL_LIVE = 5 * 60_000;
 // The account's storage is read again after busy passes at most this often, unless the feed
@@ -215,6 +220,8 @@ export class SyncEngine {
   private maxDelay = REMOTE_POLL_MAX;
   private nextRemoteAt = 0;
   private lastRemoteAt = 0;
+  /** Server checks in a row that found changes. */
+  private busyStreak = 0;
   private checkpointed?: number;
   private hurried = false;
   // While the server is unreachable or failing, passes wait out a growing delay instead of
@@ -627,16 +634,20 @@ export class SyncEngine {
   }
   /**
    * The server pushed a change. Another computer saving a big folder sends one per item, so a
-   * burst is checked at most every REMOTE_POLL_MIN rather than once per message.
+   * burst is checked at most every REMOTE_POLL_MIN (REMOTE_POLL_BUSY once it goes on) rather
+   * than once per message.
    */
   remoteChanged() {
-    const due = this.lastRemoteAt + REMOTE_POLL_MIN;
+    const due = this.lastRemoteAt + this.busyGap();
     if (Date.now() >= due) return this.wake();
+    // Not hurried: a tick running now would otherwise check again as soon as it ends.
     this.outageUntil = 0;
-    this.hurried = true;
     this.remoteDelay = REMOTE_POLL_MIN;
     this.nextRemoteAt = Math.min(this.nextRemoteAt, due);
     this.receipts.nudge();
+  }
+  private busyGap() {
+    return this.busyStreak >= BUSY_STREAK ? REMOTE_POLL_BUSY : REMOTE_POLL_MIN;
   }
   /** Check the server now, e.g. when the window gains focus or the computer wakes. */
   wake() {
@@ -1884,6 +1895,7 @@ export class SyncEngine {
     const remote = Date.now() >= this.nextRemoteAt;
     if (remote) this.lastRemoteAt = Date.now();
     let active = false;
+    let remoteBusy = false;
     this.hurried = false;
     // This pass looks for restores before anything else.
     this.restoreRequested = false;
@@ -2254,7 +2266,7 @@ export class SyncEngine {
       let freed = false;
       while (more && !this.stopped) {
         const page = await this.api.changes(cursor);
-        if (page.changes.length) active = true;
+        if (page.changes.length) active = remoteBusy = true;
         for (const change of page.changes) {
           if (localWaiting()) {
             yielded = true;
@@ -2408,10 +2420,12 @@ export class SyncEngine {
         this.state.paused = true;
     } finally {
       this.feedItems = undefined;
-      // Activity keeps checks every 2s; each quiet or failed check doubles the wait.
+      // Activity keeps checks every 2s (10s once the server has had changes for a while); each
+      // quiet or failed check doubles the wait.
+      if (remote) this.busyStreak = remoteBusy ? this.busyStreak + 1 : 0;
       if (active) {
         this.remoteDelay = REMOTE_POLL_MIN;
-        this.nextRemoteAt = remote ? Date.now() + REMOTE_POLL_MIN : 0;
+        this.nextRemoteAt = remote ? Date.now() + this.busyGap() : 0;
         this.receipts.nudge();
       } else if (remote) {
         this.remoteDelay = Math.min(this.maxDelay, this.remoteDelay * 2);
