@@ -155,11 +155,25 @@ type Listing = {
   /** Something changed elsewhere: served as it is while it's read again. */
   stale?: boolean;
   refreshing?: boolean;
+  /** A reading again that failed: the next waits until then. */
+  rereadAt?: number;
   /** Counts changes made here, so a reading begun before one doesn't undo it. */
   version: number;
 };
 
 const LISTING_TTL_MS = 10_000;
+/**
+ * A stale listing is read again at most this often. Each upload here comes back as a change,
+ * so a bulk copy would otherwise read every folder on its path again after every file.
+ */
+const REREAD_GAP_MS = 5_000;
+/** After the server says wait (or fails), a folder isn't asked for again for this long. */
+const LISTING_PAUSE_MS = 10_000;
+/** Failures that pass: the listing held is served meanwhile, and asking again at once won't help. */
+const passing = (error: unknown) =>
+  error instanceof ApiError
+    ? (error.status >= 500 && error.status !== 507) || error.status === 429
+    : !(error instanceof DavError);
 const READER_TTL_MS = 5 * 60_000;
 const READ_CHUNK = 4 * 1024 * 1024;
 const same = (a: string, b: string) => normalizeName(a) === normalizeName(b);
@@ -219,6 +233,8 @@ export function parseRange(header: string | undefined, size: number) {
 export class DriveDav {
   private server?: Server;
   private folders = new Map<string, Listing>();
+  /** Folders whose reading failed with no listing to serve, and until when that answer stands. */
+  private listFailures = new Map<string, { until: number; error: unknown }>();
   private readers = new Map<string, { at: number; reader: Promise<DavReader> }>();
   private local = new Map<string, Map<string, LocalFile>>();
   private uploads = new Map<string, Map<string, Upload>>();
@@ -287,6 +303,7 @@ export class DriveDav {
   /** Forgets cached listings and open files, after the account's keys change. */
   forget() {
     this.folders.clear();
+    this.listFailures.clear();
     this.readers.clear();
     this.quota = undefined;
   }
@@ -511,11 +528,29 @@ export class DriveDav {
     const key = folderKey(folderId);
     const cached = this.folders.get(key);
     const ttl = this.options.listingTtlMs ?? LISTING_TTL_MS;
-    if (cached && Date.now() - cached.at < ttl) {
-      if (cached.stale) this.reread(key, folderId, cached);
+    const now = Date.now();
+    if (cached && now - cached.at < ttl) {
+      if (cached.stale && now - cached.at >= REREAD_GAP_MS && (cached.rereadAt ?? 0) <= now)
+        this.reread(key, folderId, cached);
       return cached.entries;
     }
-    const entries = this.options.drive.list(folderId);
+    const failed = this.listFailures.get(key);
+    if (failed && now < failed.until) return Promise.reject(failed.error);
+    const previous = cached?.entries;
+    const entries = this.options.drive.list(folderId).then(
+      (entries) => {
+        this.listFailures.delete(key);
+        return entries;
+      },
+      async (error) => {
+        if (!passing(error)) throw error;
+        // The listing held before stands for this one until it's time to ask again.
+        const held = await previous?.catch(() => undefined);
+        if (held) return held;
+        this.listFailures.set(key, { until: Date.now() + LISTING_PAUSE_MS, error });
+        throw error;
+      },
+    );
     this.folders.set(key, { at: Date.now(), entries, version: 0 });
     entries.catch(() => {
       if (this.folders.get(key)?.entries === entries) this.folders.delete(key);
@@ -535,7 +570,10 @@ export class DriveDav {
         else
           this.folders.set(key, { at: Date.now(), entries: Promise.resolve(entries), version: 0 });
       },
-      () => (listing.refreshing = false),
+      () => {
+        listing.refreshing = false;
+        listing.rereadAt = Date.now() + LISTING_PAUSE_MS;
+      },
     );
   }
   private changed(...folderIds: (string | null)[]) {

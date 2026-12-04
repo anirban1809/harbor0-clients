@@ -20,6 +20,27 @@ type WebdavState = {
   /** How to start it from a terminal; null for encrypted accounts, which can't. */
   command: string | null;
 };
+/** The MCP server for AI apps, as Settings shows it. */
+type McpState = {
+  enabled: boolean;
+  running: boolean;
+  /** AI apps may create, change and move items to the Trash. */
+  allowChanges: boolean;
+  /** End-to-end encrypted: files are decrypted on this computer for the AI apps. */
+  encrypted: boolean;
+  /** For AI apps that connect over HTTP. */
+  url: string;
+  /** Sent as `Authorization: Bearer <secret>`; shown only while the server runs. */
+  secret: string | null;
+  /** What AI apps run to connect: `harbor0 mcp`. */
+  command: string;
+  /** Adds harbor0 to Claude Code, typed in a terminal. */
+  claudeCode: string;
+  clients: import('./mcp-clients').McpClientState[];
+  /** The latest tool calls, newest first. */
+  activity: import('./mcp-tools').ToolActivity[];
+  error: string | null;
+};
 declare global {
   interface Window {
     harbor: {
@@ -121,6 +142,13 @@ declare global {
       installUpdate: () => Promise<{ restarting: boolean }>;
       /** Restarts into the update downloaded in the background. */
       restartToUpdate: () => Promise<{ restarting: boolean }>;
+      mcp: () => Promise<McpState>;
+      setMcp: (input: { enabled?: boolean; allowChanges?: boolean }) => Promise<McpState>;
+      /** A new secret; AI apps set up with the old address and secret stop working. */
+      resetMcpSecret: () => Promise<McpState>;
+      /** Adds harbor0 to the AI app's MCP settings. */
+      addMcpClient: (input: { client: import('./mcp-clients').McpClient }) => Promise<McpState>;
+      onMcp: (callback: (state: McpState) => void) => () => void;
       webdav: () => Promise<WebdavState>;
       setWebdav: (input: { enabled: boolean }) => Promise<WebdavState>;
       /** Connects the server as a drive in Finder or File Explorer and opens it. */

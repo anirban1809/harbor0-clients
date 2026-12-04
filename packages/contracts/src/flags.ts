@@ -42,6 +42,10 @@ export const featureFlags = {
   webdav: {
     description: 'Local WebDAV server in the desktop app.',
   },
+  mcp: {
+    description:
+      'MCP server for AI apps (Claude, Cursor…) in the desktop app, on every plan. Encrypted accounts are decrypted on the computer.',
+  },
   'rest-api': {
     description:
       'harbor0 API card in Settings: API keys and the address for scripts and apps. Existing keys keep working if the flag goes off.',
@@ -78,7 +82,7 @@ export const featureFlags = {
   },
   'migrations-gdrive': {
     description:
-      'Copy everything from Google Drive into My Drive, run by one of the account\'s computers.',
+      "Copy everything from Google Drive into My Drive, run by one of the account's computers.",
     usage: {
       CONNECTED: 'Connected another drive',
       DISCONNECTED: 'Disconnected another drive',

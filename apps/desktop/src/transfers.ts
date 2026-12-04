@@ -117,6 +117,9 @@ export type UploadState = {
 /** The file was written to while harbor0 read it; what was sent is not one version of it. */
 export class FileChangedError extends Error {}
 export const modifiedAt = (info: { mtimeMs: number }) => new Date(info.mtimeMs).toISOString();
+/** When the file was made, where the file system records it (it reads 0 where it doesn't). */
+export const fileCreatedAt = (info: { birthtimeMs: number }) =>
+  info.birthtimeMs > 0 ? { fileCreatedAt: new Date(info.birthtimeMs).toISOString() } : {};
 export async function uploadFile(
   api: ApiClient,
   filename: string,
@@ -213,6 +216,7 @@ async function upload(
       mimeType: 'application/octet-stream',
       // Kept with the version, so a restore can give the file back its time.
       modifiedAt: modifiedAt(info),
+      ...fileCreatedAt(info),
       ...(existing ? { driveItemId: existing.itemId, baseRevision: existing.revision } : {}),
       // An encrypted account's names never go in plain text.
       ...(backup?.sourceName && !existing && !cipher ? { sourceName: backup.sourceName } : {}),

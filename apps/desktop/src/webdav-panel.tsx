@@ -135,7 +135,7 @@ export function WebdavPanel() {
   );
 }
 
-function CopyValue({ value, hidden = false }: { value: string; hidden?: boolean }) {
+export function CopyValue({ value, hidden = false }: { value: string; hidden?: boolean }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;

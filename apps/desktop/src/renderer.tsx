@@ -116,6 +116,7 @@ import { Alert } from '../../web/components/ui/alert';
 import { Badge } from '../../web/components/ui/badge';
 import { Card } from '../../web/components/ui/card';
 import { WebdavPanel } from './webdav-panel';
+import { McpPanel } from './mcp-panel';
 import { Checkbox } from '../../web/components/ui/checkbox';
 import { TrayOnlySetting } from './tray-only-setting';
 import { LoginItemSetting } from './login-item-setting';
@@ -2220,6 +2221,7 @@ function App() {
                   </div>
                 </Card>
                 {flags?.webdav && <WebdavPanel />}
+                {flags?.mcp && <McpPanel />}
                 <UpdatePanel status={update} />
               </div>
             )}

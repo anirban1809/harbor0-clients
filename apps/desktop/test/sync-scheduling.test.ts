@@ -165,6 +165,26 @@ it('stretches idle checks beyond 30 seconds only while live updates are connecte
   expect(checks).toBe(6);
 });
 
+it('checks a burst of live updates at most every two seconds, not once per message', async () => {
+  await engine.start();
+  engine.setLive(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(checks).toBe(1);
+  // Another computer saving a big folder: a live update every 200ms for 10s.
+  for (let i = 0; i < 50; i++) {
+    engine.remoteChanged();
+    await vi.advanceTimersByTimeAsync(200);
+  }
+  expect(checks).toBeGreaterThanOrEqual(5);
+  expect(checks).toBeLessThanOrEqual(6);
+  // A quiet engine still answers the first update at once.
+  await vi.advanceTimersByTimeAsync(10_000);
+  const before = checks;
+  engine.remoteChanged();
+  await vi.advanceTimersByTimeAsync(150);
+  expect(checks).toBe(before + 1);
+});
+
 it('keeps two-second checks while remote changes arrive and checkpoints only a moved cursor', async () => {
   let sequence = 0;
   const checkpoints: number[] = [];
