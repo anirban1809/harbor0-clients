@@ -36,3 +36,19 @@ export function cliSessionData(userData: string, name: string, platform = proces
   }
   return folder;
 }
+
+/** Thrown after process.exit, which in Electron lets the code after it run before the exit. */
+export class CliExit extends Error {}
+let exiting = false;
+/**
+ * Prints why the command stops and exits. Throws, so nothing after the call runs; a catch that
+ * calls it again with the thrown error only throws again.
+ */
+export function exitWith(message: string, code = 1): never {
+  if (!exiting) {
+    exiting = true;
+    console.error(message);
+    process.exit(code);
+  }
+  throw new CliExit(message);
+}
