@@ -223,6 +223,54 @@ it('keeps two-second checks while remote changes arrive and checkpoints only a m
   expect(checkpoints).toEqual([1, 2]);
 });
 
+it('checks a long run of changes every 10 seconds after five busy checks, and goes back to 2 seconds after a quiet one', async () => {
+  let sequence = 0;
+  let busy = true;
+  engine = new SyncEngine(
+    new ApiClient(async (endpoint) => {
+      if (endpoint.includes('/changes')) {
+        checks++;
+        // A slow check: live updates keep arriving while it runs.
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        if (!busy) return { changes: [], nextCursor: sequence, hasMore: false };
+        sequence++;
+        return {
+          changes: [{ sequence, type: 'NOOP', entityId: 'x' }],
+          nextCursor: sequence,
+          hasMore: false,
+        };
+      }
+      return {};
+    }),
+    journal,
+    'device',
+    () => {},
+  );
+  engine.setLive(true);
+  await engine.start();
+  await vi.advanceTimersByTimeAsync(0);
+  // Five busy checks two seconds apart, then one every ten seconds, however many live updates.
+  for (let i = 0; i < 300; i++) {
+    engine.remoteChanged();
+    await vi.advanceTimersByTimeAsync(200);
+  }
+  // 60 seconds: 5 checks in the first 8 seconds, then about one per 10 seconds.
+  expect(checks).toBeGreaterThanOrEqual(9);
+  expect(checks).toBeLessThanOrEqual(12);
+  // A quiet check ends the run: the next changes are checked within 2 seconds again.
+  busy = false;
+  await vi.advanceTimersByTimeAsync(10_000);
+  busy = true;
+  const before = checks;
+  engine.remoteChanged();
+  await vi.advanceTimersByTimeAsync(2000);
+  engine.remoteChanged();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(checks).toBeGreaterThanOrEqual(before + 2);
+  // Lets the check under way finish before the engine stops.
+  await vi.advanceTimersByTimeAsync(1000);
+});
+
 it('reads the account’s storage after busy checks at most every 30 seconds, unless space was freed', async () => {
   let sequence = 0;
   let next = 'NOOP';
