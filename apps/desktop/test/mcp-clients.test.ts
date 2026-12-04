@@ -106,6 +106,23 @@ it('quotes paths with spaces in the Claude Code command', () => {
   );
 });
 
+it('carries the Windows launch’s environment into settings and Claude Code', async () => {
+  const windows = {
+    command: 'C:\\Programs\\harbor0\\harbor0.exe',
+    args: ['C:\\Data\\harbor0\\mcp-stdio.cjs'],
+    env: { ELECTRON_RUN_AS_NODE: '1' },
+  };
+  expect(JSON.parse(withHarbor0Server(undefined, windows)).mcpServers.harbor0).toEqual(windows);
+  expect(claudeCodeCommand(windows)).toBe(
+    'claude mcp add --scope user --env ELECTRON_RUN_AS_NODE=1 harbor0 -- C:\\Programs\\harbor0\\harbor0.exe C:\\Data\\harbor0\\mcp-stdio.cjs',
+  );
+  // Added before the environment was needed: not added any more.
+  await addToMcpClient('cursor', { command: windows.command, args: windows.args }, env);
+  expect((await mcpClientState('cursor', windows, env)).added).toBe(false);
+  await addToMcpClient('cursor', windows, env);
+  expect((await mcpClientState('cursor', windows, env)).added).toBe(true);
+});
+
 it('relays messages both ways and answers requests the server can’t take', async () => {
   const server = new McpServer({ name: 'harbor0', version: 'test' });
   server.registerTool('ping', { description: 'Answers pong.' }, async () => ({

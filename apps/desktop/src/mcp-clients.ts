@@ -9,7 +9,12 @@ import path from 'node:path';
  */
 
 /** How an AI app starts `harbor0 mcp`. */
-export type McpLaunch = { command: string; args: string[] };
+export type McpLaunch = {
+  command: string;
+  args: string[];
+  /** Set for the command as well (Windows runs harbor0.exe as Node). */
+  env?: Record<string, string>;
+};
 
 export const MCP_CLIENTS = ['claude-desktop', 'cursor'] as const;
 export type McpClient = (typeof MCP_CLIENTS)[number];
@@ -79,7 +84,17 @@ export function withHarbor0Server(text: string | undefined, launch: McpLaunch) {
       : {};
   return (
     JSON.stringify(
-      { ...settings, mcpServers: { ...servers, [MCP_SERVER_NAME]: { ...launch } } },
+      {
+        ...settings,
+        mcpServers: {
+          ...servers,
+          [MCP_SERVER_NAME]: {
+            command: launch.command,
+            args: launch.args,
+            ...(launch.env && { env: launch.env }),
+          },
+        },
+      },
       null,
       2,
     ) + '\n'
@@ -107,7 +122,8 @@ export async function mcpClientState(
     const entry = JSON.parse(await readFile(file, 'utf8'))?.mcpServers?.[MCP_SERVER_NAME];
     added =
       entry?.command === launch.command &&
-      JSON.stringify(entry?.args ?? []) === JSON.stringify(launch.args);
+      JSON.stringify(entry?.args ?? []) === JSON.stringify(launch.args) &&
+      Object.entries(launch.env ?? {}).every(([name, value]) => entry?.env?.[name] === value);
   } catch {
     // Missing or unreadable: not added.
   }
@@ -142,9 +158,22 @@ export async function addToMcpClient(
 }
 
 const quote = (value: string) => (/[\s"']/.test(value) ? JSON.stringify(value) : value);
-/** The command as typed in a terminal. */
+/** The command as typed in a terminal, after its environment variables (NAME=value). */
 export const commandLine = (launch: McpLaunch) =>
-  [launch.command, ...launch.args].map(quote).join(' ');
+  [
+    ...Object.entries(launch.env ?? {}).map(([name, value]) => `${name}=${value}`),
+    launch.command,
+    ...launch.args,
+  ]
+    .map(quote)
+    .join(' ');
 /** Adds harbor0 to Claude Code for every project of this computer's user. */
 export const claudeCodeCommand = (launch: McpLaunch) =>
-  `claude mcp add --scope user ${MCP_SERVER_NAME} -- ${commandLine(launch)}`;
+  [
+    'claude mcp add --scope user',
+    ...Object.entries(launch.env ?? {}).map(
+      ([name, value]) => `--env ${quote(`${name}=${value}`)}`,
+    ),
+    `${MCP_SERVER_NAME} --`,
+    [launch.command, ...launch.args].map(quote).join(' '),
+  ].join(' ');

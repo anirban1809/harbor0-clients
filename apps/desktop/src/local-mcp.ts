@@ -1,5 +1,6 @@
 import { app } from 'electron';
 import { randomBytes } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { appExecutable } from './app-environment';
@@ -79,20 +80,47 @@ export async function mcpEndpoint() {
 }
 
 /**
+ * Where AI apps on Windows find the stdio bridge (mcp-stdio.ts): a copy in the data folder, as
+ * the install folder moves with every Store update. Refreshed whenever it differs from the app's.
+ */
+export function windowsMcpBridge() {
+  const file = path.join(app.getPath('userData'), 'mcp-stdio.cjs');
+  try {
+    const bundled = readFileSync(path.join(__dirname, 'mcp-stdio.cjs'));
+    let current: Buffer | undefined;
+    try {
+      current = readFileSync(file);
+    } catch {
+      // Not copied yet.
+    }
+    if (!current?.equals(bundled)) writeFileSync(file, bundled);
+  } catch (error) {
+    console.error('Could not copy the MCP bridge for AI apps', error);
+  }
+  return file;
+}
+
+/**
  * How AI apps start `harbor0 mcp`: this app (the AppImage itself on Linux), the Store package's
  * command alias, or the development app.
+ *
+ * On Windows the app's own main process never sees what arrives on a piped stdin, so AI apps
+ * there run harbor0.exe as Node with the bridge script, which works with stdio and asks the app
+ * for the server's address (see mcp-stdio.ts).
  */
 export function mcpLaunch(): McpLaunch {
   // The Store package's folder can't be run from; its command alias can. By its full path, as
   // AI apps don't all look through PATH the way a terminal does.
-  if (process.windowsStore)
-    return {
-      command: process.env.LOCALAPPDATA
-        ? path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WindowsApps', 'harbor0.exe')
-        : 'harbor0',
-      args: ['mcp'],
-    };
-  return app.isPackaged
-    ? { command: appExecutable(), args: ['mcp'] }
-    : { command: process.execPath, args: [app.getAppPath(), 'mcp'] };
+  const command = process.windowsStore
+    ? process.env.LOCALAPPDATA
+      ? path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WindowsApps', 'harbor0.exe')
+      : 'harbor0'
+    : app.isPackaged
+      ? appExecutable()
+      : process.execPath;
+  if (process.platform === 'win32' && (app.isPackaged || process.windowsStore))
+    return { command, args: [windowsMcpBridge()], env: { ELECTRON_RUN_AS_NODE: '1' } };
+  return app.isPackaged || process.windowsStore
+    ? { command, args: ['mcp'] }
+    : { command, args: [app.getAppPath(), 'mcp'] };
 }

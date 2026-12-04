@@ -118,6 +118,7 @@ import {
   MCP_UNAVAILABLE,
   isMcpStartRequest,
   mcpLaunch,
+  windowsMcpBridge,
   mcpSecret,
   mcpTempDir,
   readMcpSettings,
@@ -1042,6 +1043,8 @@ app
     await mkdir(app.getPath('userData'), { recursive: true, mode: 0o700 });
     // Left over from uploads cut short by quitting.
     void rm(STAGED_UPLOADS, { recursive: true, force: true }).catch(() => {});
+    // AI apps already set up keep running this copy; an update brings a new one.
+    if (process.platform === 'win32' && app.isPackaged) windowsMcpBridge();
     profiles = new AccountProfiles(app.getPath('userData'), apiUrl);
     journal = new Journal(':memory:');
     // Before the window opens, so the Dock icon or taskbar button doesn't appear first.
