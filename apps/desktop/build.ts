@@ -10,6 +10,8 @@ const main: BuildOptions = {
     main: 'src/entry.ts',
     'dav-worker': 'src/dav-worker.ts',
     'mcp-worker': 'src/mcp-worker.ts',
+    // AI apps on Windows run this as Node (local-mcp.ts mcpLaunch).
+    'mcp-stdio': 'src/mcp-stdio.ts',
   },
   outdir: 'dist',
   outExtension: { '.js': '.cjs' },

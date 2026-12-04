@@ -1,7 +1,7 @@
 import { app } from 'electron';
-import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ApiClient, createTransport } from '@harbor/api-client';
+import { cliSessionData } from './cli-session';
 import { prepareAppEnvironment } from './app-environment';
 import { keychainReady, readSavedSession, sessionFile, writeSealed } from './credentials';
 import { DesktopSession, requestRenewal } from './session';
@@ -53,7 +53,7 @@ export async function runWebdavCli(args: string[]) {
   }
   const { apiUrl, configured, configurationError } = prepareAppEnvironment();
   // Chromium keeps its own caches in the data folder; a running app has those open.
-  app.setPath('sessionData', path.join(app.getPath('userData'), 'webdav-cli'));
+  app.setPath('sessionData', cliSessionData(app.getPath('userData'), 'webdav-cli'));
   app.dock?.hide();
   await app.whenReady();
   if (!configured) fail(configurationError);

@@ -7,5 +7,9 @@ const args = process.argv.slice(app.isPackaged ? 1 : 2);
 if (args[0] === 'webdav')
   void import('./webdav-cli').then(({ runWebdavCli }) => runWebdavCli(args.slice(1)));
 else if (args[0] === 'mcp')
-  void import('./mcp-cli').then(({ runMcpCli }) => runMcpCli(args.slice(1)));
+  void import('./mcp-cli').then(({ runMcpCli, CliExit }) =>
+    runMcpCli(args.slice(1)).catch((error: unknown) => {
+      if (!(error instanceof CliExit)) throw error;
+    }),
+  );
 else void import('./main');
