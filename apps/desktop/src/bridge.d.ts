@@ -133,7 +133,7 @@ declare global {
       }) => Promise<{ supported: boolean; enabled: boolean }>;
       /** Opens harbor0 in the tray when this computer's user logs in. */
       loginItem: () => Promise<import('./login-item').LoginItemState>;
-      setLoginItem: (input: { enabled: boolean }) => Promise<import('./login-item').LoginItemState>;
+      setLoginItem: (input: { enabled?: boolean; background?: boolean }) => Promise<import('./login-item').LoginItemState>;
       /** Login Items (macOS) or Startup apps (Windows) in system settings. */
       openStartupSettings: () => Promise<void>;
       /** How long changed files wait before automatic backups save them, and whether files

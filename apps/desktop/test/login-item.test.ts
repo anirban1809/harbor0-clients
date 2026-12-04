@@ -1,9 +1,16 @@
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   LOGIN_ARG,
+  desktopExecArg,
+  linuxAutostartFile,
   loginItemSupport,
   openedAtLogin,
   readLoginItem,
+  refreshLoginItem,
+  startsInBackground,
   writeLoginItem,
   type LoginItemApp,
 } from '../src/login-item';
@@ -36,6 +43,14 @@ describe('open at login', () => {
       'windows-settings',
     );
     expect(loginItemSupport({ platform: 'linux', packaged: true })).toBe('none');
+    expect(
+      loginItemSupport({
+        platform: 'linux',
+        packaged: true,
+        autostartFile: '/home/a/.config/autostart/harbor0.desktop',
+        executable: '/opt/harbor0/harbor0',
+      }),
+    ).toBe('app');
     expect(loginItemSupport({ platform: 'darwin', packaged: false })).toBe('none');
   });
 
@@ -43,13 +58,14 @@ describe('open at login', () => {
     const app = fakeApp('win32');
     const host = { platform: 'win32' as const, packaged: true, app };
     expect(readLoginItem(host).enabled).toBe(false);
-    expect(writeLoginItem(host, true)).toEqual({
+    expect(writeLoginItem(host, { enabled: true })).toEqual({
       support: 'app',
       enabled: true,
+      background: true,
       needsApproval: false,
     });
     expect(app.saved).toEqual({ openAtLogin: true, args: [LOGIN_ARG] });
-    expect(writeLoginItem(host, false).enabled).toBe(false);
+    expect(writeLoginItem(host, { enabled: false }).enabled).toBe(false);
   });
 
   it('reports a Mac login item waiting for approval', () => {
@@ -58,9 +74,10 @@ describe('open at login', () => {
       packaged: true,
       app: fakeApp('darwin', 'requires-approval'),
     };
-    expect(writeLoginItem(host, true)).toEqual({
+    expect(writeLoginItem(host, { enabled: true })).toEqual({
       support: 'app',
       enabled: true,
+      background: true,
       needsApproval: true,
     });
   });
@@ -75,9 +92,10 @@ describe('open at login', () => {
     expect(readLoginItem(host)).toEqual({
       support: 'windows-settings',
       enabled: false,
+      background: false,
       needsApproval: false,
     });
-    expect(() => writeLoginItem(host, true)).toThrow('Not available');
+    expect(() => writeLoginItem(host, { enabled: true })).toThrow('Not available');
   });
 
   it('knows a Windows start at login by its argument and a Mac one by the system', () => {
@@ -88,6 +106,62 @@ describe('open at login', () => {
     mac.getLoginItemSettings = () => ({ openAtLogin: true, wasOpenedAtLogin: true });
     expect(openedAtLogin({ platform: 'darwin', packaged: true, app: mac }, [])).toBe(true);
     expect(openedAtLogin({ platform: 'darwin', packaged: false, app: mac }, [])).toBe(false);
+  });
+
+  it('starts in the background unless that is turned off', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'login-item-'));
+    const host = {
+      platform: 'win32' as const,
+      packaged: true,
+      app: fakeApp('win32'),
+      settingsFile: path.join(dir, 'login-item.json'),
+    };
+    const argv = ['harbor0.exe', LOGIN_ARG];
+    expect(readLoginItem(host).background).toBe(true);
+    expect(startsInBackground(host, argv)).toBe(true);
+    expect(writeLoginItem(host, { background: false }).background).toBe(false);
+    expect(startsInBackground(host, argv)).toBe(false);
+    // Opened by hand, the window opens whatever the setting.
+    writeLoginItem(host, { background: true });
+    expect(startsInBackground(host, ['harbor0.exe'])).toBe(false);
+  });
+
+  it('writes and removes an XDG autostart entry on Linux', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'login-item-'));
+    const autostartFile = linuxAutostartFile({ XDG_CONFIG_HOME: dir }, '/home/a');
+    expect(autostartFile).toBe(path.join(dir, 'autostart', 'harbor0.desktop'));
+    expect(linuxAutostartFile({}, '/home/a')).toBe('/home/a/.config/autostart/harbor0.desktop');
+    const host = {
+      platform: 'linux' as const,
+      packaged: true,
+      app: fakeApp('linux'),
+      settingsFile: path.join(dir, 'login-item.json'),
+      autostartFile,
+      executable: '/home/a/Apps/harbor0 $1.AppImage',
+    };
+    expect(readLoginItem(host).enabled).toBe(false);
+    expect(writeLoginItem(host, { enabled: true })).toEqual({
+      support: 'app',
+      enabled: true,
+      background: true,
+      needsApproval: false,
+    });
+    const entry = readFileSync(autostartFile, 'utf8');
+    expect(entry).toContain(`Exec="/home/a/Apps/harbor0 \\\\$1.AppImage" ${LOGIN_ARG}`);
+    expect(openedAtLogin(host, ['harbor0', LOGIN_ARG])).toBe(true);
+    // Moved since: the entry follows it.
+    refreshLoginItem({ ...host, executable: '/opt/harbor0/harbor0' });
+    expect(readFileSync(autostartFile, 'utf8')).toContain('Exec="/opt/harbor0/harbor0"');
+    // Turned off from the desktop's own startup settings.
+    writeFileSync(autostartFile, entry + 'Hidden=true\n');
+    expect(readLoginItem(host).enabled).toBe(false);
+    expect(writeLoginItem(host, { enabled: false }).enabled).toBe(false);
+    expect(() => readFileSync(autostartFile)).toThrow();
+  });
+
+  it('quotes Exec arguments the way the desktop entry spec asks', () => {
+    expect(desktopExecArg('/opt/harbor0/harbor0')).toBe('"/opt/harbor0/harbor0"');
+    expect(desktopExecArg('/a "b"/100%')).toBe('"/a \\\\"b\\\\"/100%%"');
   });
 });
 
