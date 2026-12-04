@@ -223,6 +223,54 @@ it('keeps two-second checks while remote changes arrive and checkpoints only a m
   expect(checkpoints).toEqual([1, 2]);
 });
 
+it('reads the account’s storage after busy checks at most every 30 seconds, unless space was freed', async () => {
+  let sequence = 0;
+  let next = 'NOOP';
+  let storageReads = 0;
+  engine = new SyncEngine(
+    new ApiClient(async (endpoint) => {
+      if (endpoint.includes('/changes')) {
+        // Busy every time: a copy into the WebDAV drive brings back each upload as a change.
+        sequence++;
+        const type = next;
+        next = 'NOOP';
+        return {
+          changes: [{ sequence, type, entityId: 'x' }],
+          nextCursor: sequence,
+          hasMore: false,
+        };
+      }
+      if (endpoint === '/v1/drive/items/remote')
+        return { item: { id: 'remote', type: 'FOLDER', name: 'remote', revision: 1 } };
+      if (endpoint.startsWith('/v1/drive/folders/remote/children')) return { items: [] };
+      if (endpoint === '/v1/users/me') {
+        storageReads++;
+        return { storage: { usedBytes: 0, limitBytes: 1000, availableBytes: 1000 } };
+      }
+      return {};
+    }),
+    journal,
+    'device',
+    () => {},
+  );
+  journal.root(root);
+  // One pass every two seconds.
+  const pass = async () => {
+    await engine.tick();
+    vi.setSystemTime(Date.now() + 2000);
+  };
+  await pass();
+  expect(storageReads).toBe(1);
+  // Twenty busy checks over 40 seconds.
+  for (let i = 0; i < 20; i++) await pass();
+  expect(sequence).toBe(21);
+  expect(storageReads).toBe(2);
+  // A permanent delete frees space: read at once.
+  next = 'FILE_DELETED';
+  await pass();
+  expect(storageReads).toBe(3);
+});
+
 it('publishes paused sync mappings, retries offline, and removes stopped roots without publishing backups', async () => {
   const calls: string[][] = [];
   let offline = true;
