@@ -5,8 +5,12 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const main: BuildOptions = {
-  // The local WebDAV server runs on a worker thread from its own file beside the main bundle.
-  entryPoints: { main: 'src/entry.ts', 'dav-worker': 'src/dav-worker.ts' },
+  // The local WebDAV and MCP servers run on worker threads from their own files beside the main bundle.
+  entryPoints: {
+    main: 'src/entry.ts',
+    'dav-worker': 'src/dav-worker.ts',
+    'mcp-worker': 'src/mcp-worker.ts',
+  },
   outdir: 'dist',
   outExtension: { '.js': '.cjs' },
   bundle: true,

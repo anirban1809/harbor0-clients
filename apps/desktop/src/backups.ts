@@ -69,6 +69,7 @@ import {
   downloadFile,
   FileChangedError,
   hashFile,
+  fileCreatedAt,
   modifiedAt,
   uploadFile,
   type UploadState,
@@ -94,7 +95,7 @@ export function setBackupSettings(settings: BackupSettings) {
   backupSettings = settings;
 }
 // Saved files' modification times; see transfers.ts.
-export { modifiedAt };
+export { fileCreatedAt, modifiedAt };
 export function backupReady(mtimeMs: number, observedAt = 0, now = Date.now()) {
   return now - Math.max(mtimeMs, observedAt) >= backupSettings.waitMinutes * 60_000;
 }
@@ -445,7 +446,8 @@ export class FolderBackups {
       );
       if (
         short &&
-        (available < fullBelow(storage?.quotaBytes) || !ready.some((file) => file.size <= available))
+        (available < fullBelow(storage?.quotaBytes) ||
+          !ready.some((file) => file.size <= available))
       ) {
         // Storage is full, or nothing fits: no run to record. The files wait until space is freed.
         if (manual) this.journal.set(`backup-now:${root.id}`, false);
@@ -758,8 +760,7 @@ export class FolderBackups {
     // The list stops at 1,000 files; past that every file is checked.
     const leftover = listed.length < 1000 ? new Set(listed) : null;
     const content = items.filter(
-      (i) =>
-        i.type === 'FILE' && (!!i.encrypted !== encrypting || !leftover || leftover.has(i.id)),
+      (i) => i.type === 'FILE' && (!!i.encrypted !== encrypting || !leftover || leftover.has(i.id)),
     );
     const names = items.filter((i) => isEncryptedName(i.name) !== encrypting);
     if (!content.length && !names.length) return this.journal.set(doneKey, want);

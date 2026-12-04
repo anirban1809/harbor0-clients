@@ -46,6 +46,10 @@ const channels = [
   'setWebdav',
   'openWebdavDrive',
   'disconnectWebdavDrive',
+  'mcp',
+  'setMcp',
+  'resetMcpSecret',
+  'addMcpClient',
   'trayOnly',
   'setTrayOnly',
   'loginItem',
@@ -141,6 +145,11 @@ contextBridge.exposeInMainWorld('harbor', {
     const listener = () => callback();
     ipcRenderer.on('harbor:send', listener);
     return () => ipcRenderer.removeListener('harbor:send', listener);
+  },
+  onMcp: (callback: (state: unknown) => void) => {
+    const listener = (_: unknown, state: unknown) => callback(state);
+    ipcRenderer.on('harbor:mcp', listener);
+    return () => ipcRenderer.removeListener('harbor:mcp', listener);
   },
   onWebdav: (callback: (state: unknown) => void) => {
     const listener = (_: unknown, state: unknown) => callback(state);

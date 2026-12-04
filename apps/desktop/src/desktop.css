@@ -237,6 +237,7 @@
   user-select: all;
 }
 .webdav-copy {
+  flex: none;
   display: inline-grid;
   place-items: center;
   padding: 4px;
@@ -253,6 +254,43 @@
 .webdav-copy svg {
   width: 14px;
   height: 14px;
+}
+
+/* Settings → AI apps: buttons for each AI app, and the latest tool calls. */
+.mcp-panel > .choice,
+.mcp-panel > .mcp-clients {
+  margin-bottom: 16px;
+}
+.mcp-activity {
+  margin-bottom: 16px;
+  font-size: var(--text-sm);
+}
+.mcp-activity ul {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+.mcp-activity li {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+.mcp-activity li > span {
+  overflow-wrap: anywhere;
+}
+.mcp-activity time {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.mcp-activity code {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+.mcp-activity li.failed code {
+  color: var(--danger-text);
 }
 
 /* Settings rows: an icon, what the setting is and its state, then its actions on the right. */

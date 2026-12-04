@@ -535,12 +535,77 @@ describe('WebDAV uploads in the background', () => {
   });
 
   it('serves listings held while reading them again after refresh()', async () => {
-    await listing('/');
-    memory.add(null, 'Elsewhere');
-    dav.refresh();
-    expect(await listing('/')).not.toContain('Elsewhere');
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(await listing('/')).toContain('/harbor0/Elsewhere/');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await listing('/');
+      memory.add(null, 'Elsewhere');
+      vi.advanceTimersByTime(5_000);
+      dav.refresh();
+      expect(await listing('/')).not.toContain('Elsewhere');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(await listing('/')).toContain('/harbor0/Elsewhere/');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads a stale folder again at most every few seconds, however often things change', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await listing('/');
+      const lists = () => memory.calls.filter((c) => c === 'list null').length;
+      // A bulk copy: every file uploaded here comes back as a change.
+      for (let i = 0; i < 20; i++) {
+        dav.refresh();
+        await listing('/');
+        vi.advanceTimersByTime(200);
+      }
+      expect(lists()).toBe(1);
+      vi.advanceTimersByTime(1_000);
+      dav.refresh();
+      await listing('/');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(lists()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('serves the listing held, and waits before asking again, when told to slow down', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await listing('/');
+      const list = memory.drive.list;
+      let asked = 0;
+      memory.drive.list = async () => {
+        asked++;
+        throw new ApiError('RATE_LIMITED', 'Too many requests.', 429);
+      };
+      // Past the listing's lifetime, and stale: both ways of reading again are refused.
+      vi.advanceTimersByTime(10_000);
+      expect(await listing('/')).toContain('/harbor0/Docs/');
+      dav.refresh();
+      vi.advanceTimersByTime(5_000);
+      for (let i = 0; i < 10; i++) expect(await listing('/')).toContain('/harbor0/Docs/');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      for (let i = 0; i < 10; i++) await listing('/');
+      expect(asked).toBe(2);
+      // A folder never listed fails, then fails without asking until the pause is over.
+      dav.forget();
+      expect(
+        (await request('/Docs/', { method: 'PROPFIND', headers: { Depth: '1' } })).status,
+      ).toBe(502);
+      for (let i = 0; i < 5; i++)
+        expect(
+          (await request('/Docs/', { method: 'PROPFIND', headers: { Depth: '1' } })).status,
+        ).toBe(502);
+      expect(asked).toBe(3);
+      memory.drive.list = list;
+      vi.advanceTimersByTime(10_000);
+      expect(await listing('/Docs/')).toContain('notes%20%26%20plans.txt');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

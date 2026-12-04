@@ -189,6 +189,8 @@ export const itemSchema = z.object({
   uploadMismatch: z.boolean().optional(),
   /** When the uploading client last changed the file's content, if it said. */
   modifiedAt: z.string().nullable().optional(),
+  /** When the file was first made on the uploading client, if it said. */
+  fileCreatedAt: z.string().nullable().optional(),
   /**
    * Backups only: the item's name on the computer it was backed up from, when its name here had
    * to differ. Two files whose names differ only in capitalization (IMG_1.MOV and IMG_1.mov, as a
@@ -221,6 +223,7 @@ export const versionSchema = z.object({
   /** An encrypted version's 80-byte H0E1 header, base64url: its key wrapped by the master key. */
   keyHeader: z.string().optional(),
   modifiedAt: z.string().nullable().optional(),
+  fileCreatedAt: z.string().nullable().optional(),
   createdAt: z.string(),
 });
 export const deviceSchema = z.object({
@@ -361,6 +364,8 @@ export const uploadInput = z
     /** The bytes are encrypted by this device; required on end-to-end encrypted accounts. */
     encrypted: z.boolean().optional(),
     modifiedAt: z.iso.datetime().optional(),
+    /** When the file was made on this device (its creation or birth time), when known. */
+    fileCreatedAt: z.iso.datetime().optional(),
     /** Backup uploads only: the file's name on its computer, when `name` had to differ. */
     sourceName: filename.optional(),
   })
@@ -524,6 +529,7 @@ export * from './zip-format';
 export * from './migrations';
 export * from './account-deletion';
 export * from './support';
+export * from './safety';
 /** What a personal access token may do: everything in My Drive, or only list and download. */
 export const accessTokenScope = z.enum(['FULL', 'READ']);
 export type AccessTokenScope = z.infer<typeof accessTokenScope>;

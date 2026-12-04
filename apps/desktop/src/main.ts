@@ -75,7 +75,7 @@ import {
 import { migrationFlags, publicLinkSchema, type DriveItem } from '@harbor/contracts';
 import { contained, numberedName, safeSegment, safeParents } from './paths';
 import type { FileUpload } from '../../web/lib/upload-activity';
-import { prepareAppEnvironment } from './app-environment';
+import { appExecutable, prepareAppEnvironment } from './app-environment';
 import { DesktopSession, isSessionError, requestRenewal } from './session';
 import {
   keychainProblem,
@@ -108,6 +108,30 @@ import {
 } from './local-webdav';
 import { isWebdavKeyRequest } from './webdav-cli';
 import { DavHost } from './dav-host';
+import { McpHost } from './mcp-host';
+import type { ToolActivity } from './mcp-tools';
+import { MCP_PATH } from './mcp-access';
+import {
+  DEFAULT_MCP_PORT,
+  MCP_FLAG,
+  MCP_LAUNCH_ARG,
+  MCP_UNAVAILABLE,
+  isMcpStartRequest,
+  mcpLaunch,
+  mcpSecret,
+  mcpTempDir,
+  readMcpSettings,
+  resetMcpSecret,
+  writeMcpSettings,
+  type McpSettings,
+} from './local-mcp';
+import {
+  MCP_CLIENTS,
+  addToMcpClient,
+  claudeCodeCommand,
+  commandLine,
+  mcpClientState,
+} from './mcp-clients';
 import type { AppUpload, DavUploadView } from './drive-dav';
 import type { SyncDriveItem } from './sync-drive';
 import {
@@ -282,7 +306,7 @@ function webdavTask<T>(task: () => Promise<T>) {
   return run;
 }
 function webdavView() {
-  const executable = process.execPath.includes(' ') ? `"${process.execPath}"` : process.execPath;
+  const executable = appExecutable().includes(' ') ? `"${appExecutable()}"` : appExecutable();
   const encrypted = accountReady && vault.current().enabled;
   return {
     enabled: webdavSettings.enabled,
@@ -371,6 +395,98 @@ async function revokeWebdavKey() {
     await webdavKeys.remove();
   }
 }
+// The MCP server for AI apps (Settings → AI apps); one change at a time. Like the WebDAV server
+// it runs on a thread of its own with this app's session and keys, so encrypted files are
+// decrypted here, on this computer, for the AI apps the person connects.
+const MCP_ACTIVITY_KEPT = 100;
+let mcpSettings: McpSettings = { enabled: false, port: DEFAULT_MCP_PORT, allowChanges: false };
+let mcpSecretShown: string | undefined;
+let mcpError: string | null = null;
+let mcpActivity: ToolActivity[] = [];
+let mcpQueue: Promise<unknown> = Promise.resolve();
+let mcpSendTimer: ReturnType<typeof setTimeout> | undefined;
+const mcp = new McpHost({
+  token: async (refresh) => {
+    if (refresh) await session.refresh();
+    return session.token();
+  },
+  vault: () => vault.current(),
+  onError: (message) => console.error('MCP request failed:', message),
+  onActivity(activity) {
+    mcpActivity = [activity, ...mcpActivity].slice(0, MCP_ACTIVITY_KEPT);
+    // An AI app can call many tools a second; Settings catches up a few times a second.
+    mcpSendTimer ??= setTimeout(() => {
+      mcpSendTimer = undefined;
+      void sendMcp();
+    }, 250);
+  },
+  onChanged() {
+    // An AI app changed My Drive: sync and the WebDAV server look again.
+    if (engine && accountReady) engine.remoteChanged();
+    webdav.forget();
+  },
+  onExit(reason) {
+    mcpError = reason;
+    void sendMcp();
+  },
+});
+function mcpTask<T>(task: () => Promise<T>) {
+  const run = mcpQueue.then(task, task);
+  mcpQueue = run.catch(() => {});
+  return run;
+}
+async function saveMcpSettings(changes: Partial<McpSettings>) {
+  mcpSettings = { ...mcpSettings, ...changes };
+  await writeMcpSettings(mcpSettings);
+}
+async function mcpView() {
+  const launch = mcpLaunch();
+  return {
+    enabled: mcpSettings.enabled,
+    running: mcp.running,
+    allowChanges: mcpSettings.allowChanges,
+    encrypted: accountReady && vault.current().enabled,
+    url: `http://127.0.0.1:${mcpSettings.port}${MCP_PATH}`,
+    secret: mcp.running ? (mcpSecretShown ?? null) : null,
+    command: commandLine({ ...launch }),
+    claudeCode: claudeCodeCommand(launch),
+    clients: await Promise.all(MCP_CLIENTS.map((client) => mcpClientState(client, launch))),
+    activity: mcpActivity,
+    error:
+      mcpError ??
+      (mcp.running && vault.locked
+        ? 'Unlock your encrypted files on this computer so AI apps can read them.'
+        : null),
+  };
+}
+async function sendMcp() {
+  send('harbor:mcp', await mcpView());
+}
+async function stopMcp() {
+  await mcp.stop();
+}
+async function startMcp() {
+  await stopMcp();
+  if (!mcpSettings.enabled || !accountReady || !accountId) return sendMcp();
+  try {
+    // Turned on earlier, but the account's flag may be off now.
+    const { flags } = await api.me();
+    if (!flags[MCP_FLAG]) throw new Error(MCP_UNAVAILABLE);
+    mcpSecretShown = await mcpSecret(accountId, mcpSettings.port);
+    await mcp.start({
+      apiUrl,
+      port: mcpSettings.port,
+      secret: mcpSecretShown,
+      allowChanges: mcpSettings.allowChanges,
+      tempDir: mcpTempDir(),
+      version: app.getVersion(),
+    });
+    mcpError = null;
+  } catch (error) {
+    mcpError = (error as Error).message;
+  }
+  await sendMcp();
+}
 const session = new DesktopSession({
   persist: (saved) => writeSealed(sessionFile(), saved),
   clear: () => removeSealed(sessionFile()),
@@ -388,6 +504,7 @@ const session = new DesktopSession({
     accountReady = false;
     accountId = undefined;
     void webdavTask(stopWebdav).then(sendWebdav);
+    void mcpTask(stopMcp).then(sendMcp);
     localSelections.clear();
     stoppingSync = Promise.all([stoppingSync, previous?.stop()]).then(() => {});
     const revoked = revokedJournal;
@@ -449,6 +566,8 @@ function vaultChanged() {
   }
   // The WebDAV thread decrypts with the same keys; the locked notice in Settings follows.
   webdav.updateVault();
+  mcp.updateVault();
+  void sendMcp();
   sendWebdav();
   if (!vault.locked && !webdavReconnectTried && webdavSettings.drive)
     void webdavTask(reconnectWebdavDrive).then(sendWebdav);
@@ -679,9 +798,10 @@ async function connected() {
     onMessage(message) {
       if (journal !== activeJournal) return;
       if (message.type === 'changes') {
-        activeEngine.wake();
+        activeEngine.remoteChanged();
         activeMigrations.wake();
         webdav.forget();
+        mcp.forget();
       } else void monitor.poll();
       send('harbor:live', { connected: true, type: message.type });
     },
@@ -692,6 +812,7 @@ async function connected() {
       if (connected) {
         activeEngine.wake();
         webdav.forget();
+        mcp.forget();
         void monitor.poll();
       }
       send('harbor:live', { connected });
@@ -701,6 +822,7 @@ async function connected() {
   activeMigrations.start();
   send('harbor:authenticated');
   void webdavTask(startWebdav);
+  void mcpTask(startMcp);
   return { user };
 }
 // Windows shows notifications only for the app ID the installer gave the Start menu shortcut.
@@ -717,19 +839,16 @@ if (process.platform === 'win32') {
       : '{AAA5958C-E20E-42C9-B684-193BD660A260}',
   );
 }
-// Chromium keeps secrets in KWallet on KDE and in the Secret Service (GNOME Keyring, KeePassXC…)
-// on desktops it recognises, but falls back to plain text on the rest (Sway, i3, Hyprland…) even
-// when a keyring is running there. Ask for the Secret Service there; --password-store still wins.
-if (
-  process.platform === 'linux' &&
-  !app.commandLine.hasSwitch('password-store') &&
-  !/KDE/i.test(process.env.XDG_CURRENT_DESKTOP ?? '')
-)
-  app.commandLine.appendSwitch('password-store', 'gnome-libsecret');
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', (_event, _argv, _cwd, data) => {
     // `harbor0 webdav` asks for an access key while this app holds the account's session.
+    // `harbor0 mcp` started by an AI app: the server should run; the window stays as it is.
+    if (isMcpStartRequest(data)) {
+      if (accountReady && !authTransition && mcpSettings.enabled && !mcp.running)
+        void mcpTask(startMcp);
+      return;
+    }
     if (isWebdavKeyRequest(data)) {
       // An encrypted account's files can't be read with an access token.
       if (accountReady && !authTransition && !vault.current().enabled)
@@ -936,8 +1055,9 @@ app
       // Left as it was; Settings shows whether it is on.
     }
     // Started by logging in with "Start in the background" on: sync and the WebDAV server run
-    // from the tray, without a window.
-    const startHidden = startsInBackground(loginItemHost(), process.argv);
+    // from the tray, without a window. Opened by `harbor0 mcp` for an AI app: the same.
+    const startHidden =
+      startsInBackground(loginItemHost(), process.argv) || process.argv.includes(MCP_LAUNCH_ARG);
     window = new BrowserWindow({
       width: 1140,
       height: 780,
@@ -1947,6 +2067,35 @@ app
       },
     });
     updater.start();
+    ipc('mcp', z.undefined(), mcpView);
+    ipc(
+      'setMcp',
+      z.object({ enabled: z.boolean().optional(), allowChanges: z.boolean().optional() }).strict(),
+      async (changes) => {
+        await mcpTask(async () => {
+          const wasEnabled = mcpSettings.enabled;
+          await saveMcpSettings(changes);
+          mcpError = null;
+          if (mcpSettings.enabled !== wasEnabled)
+            await (mcpSettings.enabled ? startMcp() : stopMcp());
+          else if (changes.allowChanges !== undefined) mcp.allowChanges(mcpSettings.allowChanges);
+        });
+        return mcpView();
+      },
+    );
+    ipc('resetMcpSecret', z.undefined(), async () => {
+      await mcpTask(async () => {
+        if (!accountId) throw new Error('Sign in first.');
+        await resetMcpSecret(accountId);
+        // AI apps connected with the old secret are cut off.
+        if (mcpSettings.enabled) await startMcp();
+      });
+      return mcpView();
+    });
+    ipc('addMcpClient', z.object({ client: z.enum(MCP_CLIENTS) }).strict(), async ({ client }) => {
+      await addToMcpClient(client, mcpLaunch());
+      return mcpView();
+    });
     ipc('webdav', z.undefined(), async () => webdavView());
     ipc('setWebdav', z.object({ enabled: z.boolean() }).strict(), async ({ enabled }) => {
       // Turning the server off forgets the drive as well.
@@ -2216,6 +2365,7 @@ app
         if (file === '.reload') window.webContents.reloadIgnoringCache();
       });
     webdavSettings = await readWebdavSettings();
+    mcpSettings = await readMcpSettings();
     authTransition = true;
     try {
       const saved = await readSavedSession();
@@ -2255,6 +2405,7 @@ app.on('before-quit', () => {
   // Finder would otherwise wait on a server that's gone.
   if (webdavMount) unmountNow(webdavMount);
   webdav.kill();
+  mcp.kill();
 });
 app.on('window-all-closed', () => {
   /* The tray keeps sync alive. */

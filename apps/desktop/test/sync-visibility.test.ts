@@ -19,6 +19,7 @@ vi.mock('../src/transfers', () => ({
   downloadFile: vi.fn(),
   transferKeys: { upload: () => undefined, read: () => undefined },
   modifiedAt: (info: { mtimeMs: number }) => new Date(info.mtimeMs).toISOString(),
+  fileCreatedAt: () => ({}),
 }));
 
 it('publishes the current file before transfer and removes each completed job immediately', async () => {

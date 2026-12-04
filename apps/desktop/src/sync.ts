@@ -3,6 +3,7 @@ import os from 'node:os';
 import {
   FolderBackups,
   backupReady,
+  fileCreatedAt,
   modifiedAt,
   type BackupConversion,
   type BatchOutcome,
@@ -146,6 +147,9 @@ export const REMOTE_POLL_MIN = 2000;
 export const REMOTE_POLL_MAX = 30_000;
 // With live updates connected, polling is only a safety net for missed messages.
 export const REMOTE_POLL_LIVE = 5 * 60_000;
+// The account's storage is read again after busy passes at most this often, unless the feed
+// says space was freed.
+const STORAGE_REFRESH_MS = 30_000;
 async function localStat(file: string) {
   try {
     const info = await lstat(file);
@@ -210,6 +214,7 @@ export class SyncEngine {
   private remoteDelay = REMOTE_POLL_MIN;
   private maxDelay = REMOTE_POLL_MAX;
   private nextRemoteAt = 0;
+  private lastRemoteAt = 0;
   private checkpointed?: number;
   private hurried = false;
   // While the server is unreachable or failing, passes wait out a growing delay instead of
@@ -619,6 +624,19 @@ export class SyncEngine {
       this.remoteDelay = Math.min(this.remoteDelay, REMOTE_POLL_MAX);
       this.nextRemoteAt = Math.min(this.nextRemoteAt, Date.now() + REMOTE_POLL_MAX);
     }
+  }
+  /**
+   * The server pushed a change. Another computer saving a big folder sends one per item, so a
+   * burst is checked at most every REMOTE_POLL_MIN rather than once per message.
+   */
+  remoteChanged() {
+    const due = this.lastRemoteAt + REMOTE_POLL_MIN;
+    if (Date.now() >= due) return this.wake();
+    this.outageUntil = 0;
+    this.hurried = true;
+    this.remoteDelay = REMOTE_POLL_MIN;
+    this.nextRemoteAt = Math.min(this.nextRemoteAt, due);
+    this.receipts.nudge();
   }
   /** Check the server now, e.g. when the window gains focus or the computer wakes. */
   wake() {
@@ -1275,6 +1293,7 @@ export class SyncEngine {
                 : { sizeBytes: file.info.size, contentHash: file.hash }),
               mimeType: 'application/octet-stream',
               modifiedAt: modifiedAt(file.info),
+              ...fileCreatedAt(file.info),
               ...(file.known
                 ? { driveItemId: file.known.itemId, baseRevision: file.known.revision }
                 : {}),
@@ -1863,6 +1882,7 @@ export class SyncEngine {
     this.state.running = true;
     // Local work runs every tick; server checks only when due.
     const remote = Date.now() >= this.nextRemoteAt;
+    if (remote) this.lastRemoteAt = Date.now();
     let active = false;
     this.hurried = false;
     // This pass looks for restores before anything else.
@@ -2231,6 +2251,7 @@ export class SyncEngine {
                   : !!this.backups.run(root.id)),
             ));
       this.feedItems = new Map();
+      let freed = false;
       while (more && !this.stopped) {
         const page = await this.api.changes(cursor);
         if (page.changes.length) active = true;
@@ -2240,8 +2261,10 @@ export class SyncEngine {
             break;
           }
           // Emptied trash, a permanent delete, a cancelled upload or a new quota can free storage.
-          if (['PROFILE_UPDATED', 'FILE_DELETED', 'UPLOAD_ABORTED'].includes(change.type))
+          if (['PROFILE_UPDATED', 'FILE_DELETED', 'UPLOAD_ABORTED'].includes(change.type)) {
+            freed = true;
             this.storageFreed();
+          }
           if (change.type === 'BACKUP_DISCONNECTED')
             for (const root of this.journal
               .roots()
@@ -2295,7 +2318,7 @@ export class SyncEngine {
       }
       // Anything in the feed may have moved the account's storage: uploads, deletes, an emptied
       // trash or a new limit.
-      if (active && this.journal.roots().length) await this.refreshStorage();
+      if (active && this.journal.roots().length) await this.refreshStorage(freed);
       if (this.stopped || this.state.paused) return;
       this.currentRootId = '';
       this.state.issues = this.state.issues.filter(
@@ -2506,7 +2529,8 @@ export class SyncEngine {
    * Reads the account's storage, so a full account is known before anything is uploaded, and
    * space freed elsewhere (an emptied trash, a raised limit) resumes uploads at once.
    */
-  private async refreshStorage() {
+  private async refreshStorage(force = true) {
+    if (!force && Date.now() - (this.state.storageAt ?? 0) < STORAGE_REFRESH_MS) return;
     const storage = (await this.api.me().catch(() => null))?.storage;
     if (!storage) return;
     this.state.storage = storage;
