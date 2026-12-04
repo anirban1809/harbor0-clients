@@ -571,6 +571,52 @@ describe('WebDAV uploads in the background', () => {
     }
   });
 
+  it('doesn’t read folders again for the changes its own uploads bring back, and catches up after', async () => {
+    // Listings kept as long as the app keeps them, so only changes make it read again.
+    await dav.stop();
+    dav = new DriveDav({
+      drive: memory.drive,
+      username: 'harbor0',
+      password: 'secret',
+      port: 0,
+      tempDir: await mkdtemp(path.join(os.tmpdir(), 'drive-dav-')),
+      listingTtlMs: 60_000,
+    });
+    await dav.start();
+    root = `http://127.0.0.1:${dav.port}/harbor0`;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // The first change goes through; the clock starts well past the last one.
+      dav.refresh();
+      await listing('/');
+      await listing('/Docs/');
+      const lists = () => memory.calls.filter((c) => c.startsWith('list')).length;
+      const before = lists();
+      // A copy into the drive: a file every second, each coming back as a change.
+      for (let i = 0; i < 9; i++) {
+        expect((await request(`/Docs/copy-${i}.txt`, { method: 'PUT', body: 'x' })).status).toBe(
+          201,
+        );
+        await dav.settled();
+        dav.refresh();
+        vi.advanceTimersByTime(1_000);
+        await listing('/');
+        await listing('/Docs/');
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(lists()).toBe(before);
+      // Something changed elsewhere meanwhile: seen once the copy's changes have stopped.
+      memory.add(null, 'Elsewhere');
+      dav.refresh();
+      vi.advanceTimersByTime(10_000);
+      await listing('/');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(await listing('/')).toContain('/harbor0/Elsewhere/');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('serves the listing held, and waits before asking again, when told to slow down', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {

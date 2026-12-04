@@ -163,6 +163,13 @@ type Listing = {
 
 const LISTING_TTL_MS = 10_000;
 /**
+ * The drive's own writes come back as changes within this long. Listings already have them, so
+ * those changes don't make every folder stale; one from elsewhere waits until they stop, or at
+ * most OWN_WRITES_REFRESH_MS.
+ */
+const OWN_WRITE_ECHO_MS = 10_000;
+const OWN_WRITES_REFRESH_MS = 30_000;
+/**
  * A stale listing is read again at most this often. Each upload here comes back as a change,
  * so a bulk copy would otherwise read every folder on its path again after every file.
  */
@@ -235,6 +242,11 @@ export class DriveDav {
   private folders = new Map<string, Listing>();
   /** Folders whose reading failed with no listing to serve, and until when that answer stands. */
   private listFailures = new Map<string, { until: number; error: unknown }>();
+  /** When this server last wrote something, and last marked every listing stale. */
+  private ownWriteAt = 0;
+  private refreshedAt = 0;
+  /** A change came in while the server's own writes were coming back; applied after them. */
+  private refreshOwed = false;
   private readers = new Map<string, { at: number; reader: Promise<DavReader> }>();
   private local = new Map<string, Map<string, LocalFile>>();
   private uploads = new Map<string, Map<string, Upload>>();
@@ -313,6 +325,16 @@ export class DriveDav {
    * among the changes it reports.
    */
   refresh() {
+    const now = Date.now();
+    if (
+      now - this.ownWriteAt < OWN_WRITE_ECHO_MS &&
+      now - this.refreshedAt < OWN_WRITES_REFRESH_MS
+    ) {
+      this.refreshOwed = true;
+      return;
+    }
+    this.refreshOwed = false;
+    this.refreshedAt = now;
     for (const listing of this.folders.values()) listing.stale = true;
   }
   /** The files the app is uploading now, which are listed until they land. */
@@ -526,9 +548,10 @@ export class DriveDav {
   /** A folder's items as the drive has them. */
   private stored(folderId: string | null) {
     const key = folderKey(folderId);
+    const now = Date.now();
+    if (this.refreshOwed && now - this.ownWriteAt >= OWN_WRITE_ECHO_MS) this.refresh();
     const cached = this.folders.get(key);
     const ttl = this.options.listingTtlMs ?? LISTING_TTL_MS;
-    const now = Date.now();
     if (cached && now - cached.at < ttl) {
       if (cached.stale && now - cached.at >= REREAD_GAP_MS && (cached.rereadAt ?? 0) <= now)
         this.reread(key, folderId, cached);
@@ -577,10 +600,12 @@ export class DriveDav {
     );
   }
   private changed(...folderIds: (string | null)[]) {
+    this.ownWriteAt = Date.now();
     for (const id of folderIds) this.folders.delete(folderKey(id));
   }
   /** Puts an item just written here into its folder's listing, rather than reading it again. */
   private added(entry: DavEntry) {
+    this.ownWriteAt = Date.now();
     const key = folderKey(entry.parentId);
     const listing = this.folders.get(key);
     if (!listing) return;
