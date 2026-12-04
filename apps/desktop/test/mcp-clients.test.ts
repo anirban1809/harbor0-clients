@@ -114,7 +114,7 @@ it('carries the Windows launch’s environment into settings and Claude Code', a
   };
   expect(JSON.parse(withHarbor0Server(undefined, windows)).mcpServers.harbor0).toEqual(windows);
   expect(claudeCodeCommand(windows)).toBe(
-    'claude mcp add --scope user --env ELECTRON_RUN_AS_NODE=1 harbor0 -- C:\\Programs\\harbor0\\harbor0.exe C:\\Data\\harbor0\\mcp-stdio.cjs',
+    'claude mcp add --scope user harbor0 --env ELECTRON_RUN_AS_NODE=1 -- C:\\Programs\\harbor0\\harbor0.exe C:\\Data\\harbor0\\mcp-stdio.cjs',
   );
   // Added before the environment was needed: not added any more.
   await addToMcpClient('cursor', { command: windows.command, args: windows.args }, env);
