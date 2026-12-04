@@ -170,10 +170,11 @@ export const commandLine = (launch: McpLaunch) =>
 /** Adds harbor0 to Claude Code for every project of this computer's user. */
 export const claudeCodeCommand = (launch: McpLaunch) =>
   [
-    'claude mcp add --scope user',
+    // The name first: --env takes every value after it, so it would read the name as a variable.
+    `claude mcp add --scope user ${MCP_SERVER_NAME}`,
     ...Object.entries(launch.env ?? {}).map(
       ([name, value]) => `--env ${quote(`${name}=${value}`)}`,
     ),
-    `${MCP_SERVER_NAME} --`,
+    '--',
     [launch.command, ...launch.args].map(quote).join(' '),
   ].join(' ');
