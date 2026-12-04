@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { appExecutable, prepareAppEnvironment } from './app-environment';
-import { cliSessionData } from './cli-session';
+import { cliSessionData, exitWith } from './cli-session';
 import { keychainReady } from './credentials';
 import { MCP_LAUNCH_ARG, mcpEndpoint, mcpStartRequest, readMcpSettings } from './local-mcp';
 import { MCP_PATH } from './mcp-access';
@@ -23,14 +23,9 @@ end-to-end encrypted files on this computer.`;
 /** How long to wait for the app to start and its server to answer. */
 const START_WAIT_MS = 60_000;
 
-/** Thrown after process.exit, which in Electron lets the code after it run before the exit. */
-export class CliExit extends Error {}
-
+// stdout carries MCP messages only; the AI app shows what went to stderr in its logs.
 function fail(message: string, code = 1): never {
-  // stdout carries MCP messages only; the AI app shows what went to stderr in its logs.
-  console.error(`harbor0 mcp: ${message}`);
-  process.exit(code);
-  throw new CliExit(message);
+  return exitWith(`harbor0 mcp: ${message}`, code);
 }
 
 /** `harbor0 mcp`: relays MCP between an AI app over stdio and the harbor0 app's server. */

@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { cliSessionData } from '../src/cli-session';
 
 const appKey = { encrypted_key: 'RFBBUEkBAAAA-app-key' };
@@ -45,5 +45,34 @@ describe('CLI Chromium folder', () => {
     const fresh = mkdtempSync(path.join(tmpdir(), 'cli-session-'));
     expect(cliSessionData(fresh, 'mcp-cli', 'win32')).toBe(path.join(fresh, 'mcp-cli'));
     expect(existsSync(path.join(fresh, 'mcp-cli'))).toBe(false);
+  });
+});
+
+describe('stopping a command', () => {
+  it('prints once, exits, and throws so the code after it never runs', async () => {
+    vi.resetModules();
+    const { exitWith, CliExit } = await import('../src/cli-session');
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      let after = false;
+      expect(() => {
+        try {
+          exitWith('Turn on AI apps.');
+          after = true;
+        } catch (caught) {
+          // A catch around it that stops with the error's own message.
+          exitWith((caught as Error).message);
+        }
+      }).toThrow(CliExit);
+      expect(after).toBe(false);
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledWith('Turn on AI apps.');
+      expect(exit).toHaveBeenCalledTimes(1);
+      expect(exit).toHaveBeenCalledWith(1);
+    } finally {
+      exit.mockRestore();
+      error.mockRestore();
+    }
   });
 });

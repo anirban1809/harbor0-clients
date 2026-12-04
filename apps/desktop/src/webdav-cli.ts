@@ -1,7 +1,7 @@
 import { app } from 'electron';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ApiClient, createTransport } from '@harbor/api-client';
-import { cliSessionData } from './cli-session';
+import { cliSessionData, exitWith } from './cli-session';
 import { prepareAppEnvironment } from './app-environment';
 import { keychainReady, readSavedSession, sessionFile, writeSealed } from './credentials';
 import { DesktopSession, requestRenewal } from './session';
@@ -35,8 +35,7 @@ It uses the account the harbor0 app is signed in to.
   --read-only     Don't allow changes`;
 
 function fail(message: string, code = 1): never {
-  console.error(message);
-  process.exit(code);
+  return exitWith(message, code);
 }
 
 /** `harbor0 webdav`: runs the WebDAV server in the foreground, without a window. */
