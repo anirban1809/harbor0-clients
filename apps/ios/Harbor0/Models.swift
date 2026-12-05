@@ -59,6 +59,8 @@ struct DriveItem: Codable, Identifiable, Hashable, Sendable {
     var currentVersionId: String? = nil
     /// The file's own modification time, as its device reported it.
     var modifiedAt: String? = nil
+    /// When the file was made on its device, as that device reported it.
+    var fileCreatedAt: String? = nil
     var ownerUserId: String? = nil
     /// Sync folders only: the devices that keep this folder in sync.
     var syncDevices: [SyncDeviceRef]? = nil
@@ -73,6 +75,10 @@ struct DriveItem: Codable, Identifiable, Hashable, Sendable {
     var isEncrypted: Bool { encrypted == true }
 
     var isFolder: Bool { type == "FOLDER" }
+    /// When the file last changed on the device it came from, else when it last changed here.
+    var modifiedTime: String { modifiedAt.flatMap { $0.isEmpty ? nil : $0 } ?? updatedAt }
+    /// When the file was made on the device it came from, else when it arrived here.
+    var createdTime: String? { fileCreatedAt.flatMap { $0.isEmpty ? nil : $0 } ?? createdAt }
     var symbol: String {
         if isFolder { return "folder.fill" }
         if mimeType?.hasPrefix("image/") == true { return "photo" }

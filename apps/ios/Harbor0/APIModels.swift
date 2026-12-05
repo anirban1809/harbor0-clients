@@ -33,6 +33,7 @@ struct Transfer: Decodable, Identifiable {
     var failure: String? = nil
     var items: [ManifestEntry]? = nil
     var nextEntryCursor: String? = nil
+    var senderUserId: String? = nil
     var sender: Person? = nil
     var recipient: Person? = nil
     var ready: Bool { preparationState != "BUILDING" && preparationState != "FAILED" }

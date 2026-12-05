@@ -43,6 +43,10 @@ struct PhotoResume: Codable, Equatable {
     struct Upload: Codable, Equatable { var asset: String; var mtime: Double; var staged: String; var runId: String; var upload: UploadState }
 }
 
+/// A library photo or video that harbor0 downloaded from a file already in the account. The backup leaves it out,
+/// as it would only save a second copy of that file, until it is edited on this iPhone.
+struct PhotoCopy: Codable, Equatable { var itemId: String; var name: String }
+
 /// One asset as a backup path. Scans read only PhotoKit metadata; the bytes are exported on upload.
 struct PhotoEntry: Equatable {
     let asset: String
@@ -60,19 +64,49 @@ enum PhotoPaths {
         return text.isEmpty || text == "." || text == ".." ? "Untitled" : String(text.prefix(200))
     }
     /// Paths for assets in their albums; equal names in an album are numbered in a stable order, as Android does.
-    static func layout(_ assets: [(asset: String, album: String, name: String, mtime: Double, video: Bool)]) -> [PhotoEntry] {
-        var used: [String: Int] = [:]
-        var out: [PhotoEntry] = []
-        for a in assets.sorted(by: { ($0.album, $0.asset) < ($1.album, $1.asset) }) {
+    /// `keep` holds the path each asset was saved at: it keeps that path while it is still in that album with that
+    /// name, so a new photo with the same name (a copy downloaded from harbor0, say) is numbered instead of taking the
+    /// name over and sending the saved one up again under a new name.
+    static func layout(_ assets: [(asset: String, album: String, name: String, mtime: Double, video: Bool)],
+                       keep: [String: String] = [:]) -> [PhotoEntry] {
+        let sorted = assets.sorted(by: { ($0.album, $0.asset) < ($1.album, $1.asset) })
+        func candidate(_ album: String, _ name: String, _ n: Int) -> String {
+            guard n > 1 else { return album + "/" + name }
+            let base = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
+            return album + "/" + base + " (\(n))" + (ext.isEmpty ? "" : "." + ext)
+        }
+        // A saved path stays only if it is one this asset could have been given: its name, or its name numbered.
+        func fitsName(_ path: String, album: String, name: String) -> Bool {
+            let path = path.lowercased(), plain = (album + "/" + name).lowercased()
+            if path == plain { return true }
+            let base = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
+            let head = (album + "/" + base + " (").lowercased(), tail = (")" + (ext.isEmpty ? "" : "." + ext)).lowercased()
+            guard path.hasPrefix(head), path.hasSuffix(tail), path.count > head.count + tail.count else { return false }
+            let number = path.dropFirst(head.count).dropLast(tail.count)
+            return Int(number).map { $0 > 1 } ?? false
+        }
+        var kept: [String: String] = [:]
+        var taken = Set<String>()
+        for a in sorted {
+            guard let path = keep[a.asset] else { continue }
             let album = safe(a.album), name = safe(a.name)
-            var path = album + "/" + name
-            let key = path.lowercased()
-            if let n = used[key] {
-                let base = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
-                path = album + "/" + base + " (\(n + 1))" + (ext.isEmpty ? "" : "." + ext)
-                used[key] = n + 1
-            } else { used[key] = 1 }
-            out.append(PhotoEntry(asset: a.asset, path: path, album: album, mtime: a.mtime, video: a.video))
+            let fits = fitsName(path, album: album, name: name)
+            if fits && taken.insert(path.lowercased()).inserted { kept[a.asset] = path }
+        }
+        var next: [String: Int] = [:]
+        var out: [PhotoEntry] = []
+        for a in sorted {
+            let album = safe(a.album), name = safe(a.name)
+            var path = kept[a.asset]
+            if path == nil {
+                let key = (album + "/" + name).lowercased()
+                var n = next[key] ?? 1
+                while taken.contains(candidate(album, name, n).lowercased()) { n += 1 }
+                path = candidate(album, name, n)
+                taken.insert(path!.lowercased())
+                next[key] = n + 1
+            }
+            out.append(PhotoEntry(asset: a.asset, path: path!, album: album, mtime: a.mtime, video: a.video))
         }
         return out
     }
@@ -171,6 +205,40 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
     /// the rest. A photo lost to a crash in between is matched by name next run and saved as a new version.
     private func persistSoon() { if Date().timeIntervalSince(lastPersist) >= 5 { persist() } }
 
+    /// Library photos downloaded from harbor0, by asset id. Kept whether or not photo backup is on, so turning it on
+    /// later doesn't upload them again either.
+    @Published private(set) var copies: [String: PhotoCopy] = [:]
+    private func copiesFile(_ userId: String) -> URL {
+        let state = file(userId)
+        return state.deletingLastPathComponent().appendingPathComponent(state.deletingPathExtension().lastPathComponent + "-copies.json")
+    }
+    /// Records photos just added to the library from harbor0 files, and forgets ones deleted from the library since.
+    func recordCopies(_ added: [String: PhotoCopy]) {
+        guard let userId, !added.isEmpty else { return }
+        var next = copies.merging(added) { _, new in new }
+        let present = PHAsset.fetchAssets(withLocalIdentifiers: Array(next.keys), options: nil)
+        var found = Set<String>()
+        present.enumerateObjects { asset, _, _ in found.insert(asset.localIdentifier) }
+        next = next.filter { found.contains($0.key) }
+        copies = next
+        let target = copiesFile(userId)
+        Self.writer.async {
+            guard let data = try? JSONEncoder().encode(next) else { return }
+            try? data.write(to: target, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+    }
+    /// Downloaded copies the backup leaves out: those not edited since. Photos can change an asset's modification
+    /// time on its own (as it analyses the library), so an edit is what counts, not the time.
+    private func unchangedCopies(_ entries: [PhotoEntry]) -> Set<String> {
+        let ids = entries.map(\.asset).filter { copies[$0] != nil }
+        guard !ids.isEmpty else { return [] }
+        var out = Set<String>()
+        PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil).enumerateObjects { asset, _, _ in
+            if !asset.hasAdjustments { out.insert(asset.localIdentifier) }
+        }
+        return out
+    }
+
     private var resume = PhotoResume()
     /// Sealed copies a photo upload will carry on with: kept when stale copies are swept.
     var resumingUploads: Set<String> { Set(resume.uploads.values.map(\.upload.operationId)) }
@@ -221,6 +289,7 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
         self.userId = userId
         state = (try? Data(contentsOf: file(userId))).flatMap { try? JSONDecoder().decode(PhotoBackupState.self, from: $0) }
         resume = (try? Data(contentsOf: resumeFile(userId))).flatMap { try? JSONDecoder().decode(PhotoResume.self, from: $0) } ?? PhotoResume()
+        copies = (try? Data(contentsOf: copiesFile(userId))).flatMap { try? JSONDecoder().decode([String: PhotoCopy].self, from: $0) } ?? [:]
         access = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         if state != nil && allowed && !observing { PHPhotoLibrary.shared().register(self); observing = true }
         schedule(after: 2)
@@ -229,7 +298,7 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
         task?.cancel(); task = nil
         restoreLoop?.cancel(); restoreLoop = nil
         if observing { PHPhotoLibrary.shared().unregisterChangeObserver(self); observing = false }
-        userId = nil; state = nil; progress = nil; pending = 0; resume = PhotoResume()
+        userId = nil; state = nil; progress = nil; pending = 0; resume = PhotoResume(); copies = [:]
     }
     var allowed: Bool { access == .authorized || access == .limited }
     /// Asks iOS for access where it hasn't been asked yet (after a reinstall, say); Settings has no switch until then.
@@ -239,6 +308,12 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
             if !observing { PHPhotoLibrary.shared().register(self); observing = true }
             backUpNow()
         }
+    }
+
+    /// Asks iOS for library access only, to show the photos on this iPhone; no backup starts.
+    func askForAccess() async {
+        access = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        if allowed && state != nil && !observing { PHPhotoLibrary.shared().register(self); observing = true }
     }
 
     /// While harbor0 is open, restores asked for elsewhere are looked for every two minutes.
@@ -343,7 +418,7 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
     private var taskId = UUID()
 
     /// Every asset in the library as a backup path, in its first user album, else “Camera”.
-    nonisolated static func scan(includeVideos: Bool, excluded: Set<String>) -> (entries: [PhotoEntry], albums: [String]) {
+    nonisolated static func scan(includeVideos: Bool, excluded: Set<String>, keep: [String: String] = [:]) -> (entries: [PhotoEntry], albums: [String]) {
         let options = PHFetchOptions()
         options.includeHiddenAssets = false
         options.predicate = includeVideos ? NSPredicate(format: "mediaType == %d || mediaType == %d", PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
@@ -371,7 +446,7 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
                 list.append((asset.localIdentifier, album, name, (date.timeIntervalSince1970 * 1000).rounded(), asset.mediaType == .video))
             }
         }
-        return (PhotoPaths.layout(list), ["Camera"] + albums.sorted())
+        return (PhotoPaths.layout(list, keep: keep), ["Camera"] + albums.sorted())
     }
 
     /// The library's albums, for choosing which are backed up before the first pass has listed them.
@@ -460,7 +535,7 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
             throw APIError(status: 0, message: "“\(name)” isn’t a photo or video, so it can’t be restored to the photo library. Download it instead.")
         }
         if let saved = current.saved[path], PHAsset.fetchAssets(withLocalIdentifiers: [saved.asset], options: nil).firstObject != nil {
-            throw APIError(status: 0, message: "“\(name)” is still on this iPhone. Delete it in Photos first, or download this version instead.")
+            throw APIError(status: 0, message: "“\(name)” is still on this \(ThisDevice.name). Delete it in Photos first, or download this version instead.")
         }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("HarborPhotoRestore-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -525,8 +600,14 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
         defer { running = false; progress = nil; sending = [:] }
         await checkRestores()
         if let restored = state { current = restored }
-        let scan = await Task.detached(priority: .utility) { [current] in
-            Self.scan(includeVideos: current.includeVideos, excluded: Set(current.excludedAlbums))
+        // Each saved photo's path, so the names already in the backup don't move. An asset saved at two paths (as one
+        // was, renumbered when a same-named photo arrived) keeps the shorter, its own name.
+        var keep: [String: String] = [:]
+        for (path, saved) in current.saved where keep[saved.asset].map({ path.count < $0.count || (path.count == $0.count && path < $0) }) ?? true {
+            keep[saved.asset] = path
+        }
+        let scan = await Task.detached(priority: .utility) { [current, keep] in
+            Self.scan(includeVideos: current.includeVideos, excluded: Set(current.excludedAlbums), keep: keep)
         }.value
         albums = scan.albums
         if current.seedPending == true {
@@ -546,6 +627,9 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
             }
         }
         var changed = scan.entries.filter { entry in current.saved[entry.path].map { $0.asset != entry.asset || $0.mtime != entry.mtime } ?? true }
+        // Photos downloaded from harbor0 are in the account already.
+        let copied = unchangedCopies(changed)
+        if !copied.isEmpty { changed = changed.filter { !copied.contains($0.asset) } }
         // Kept uploads of photos no longer waiting (saved, deleted, changed or left out) go, as do files nothing keeps.
         let waiting = Dictionary(changed.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
         for (path, held) in resume.uploads where waiting[path].map({ $0.asset != held.asset || $0.mtime != held.mtime }) ?? true { forget(path) }
@@ -797,12 +881,12 @@ struct PhotoBackupSheet: View {
     @State private var error: String?
     var body: some View {
         FittedSheet {
-            SheetScaffold(title: "Back up photos", description: "Photos from this iPhone are saved to My Drive › Backups › this iPhone › Photos, one folder per album. harbor0 never deletes, moves or renames photos on your iPhone.") {
+            SheetScaffold(title: "Back up photos", description: "Photos from this \(ThisDevice.name) are saved to My Drive › Backups › this \(ThisDevice.name) › Photos, one folder per album. harbor0 never deletes, moves or renames photos on your \(ThisDevice.name).") {
                 VStack(alignment: .leading, spacing: 14) {
                     FieldLabel(text: "Back up on")
                     VStack(spacing: 8) {
                         choice(true, "Wi-Fi and mobile data", "Photos are saved wherever you are. Uses your data plan.", icon: .smartphone)
-                        choice(false, "Wi-Fi only", "Photos wait until this iPhone is on Wi-Fi.", icon: .wifi)
+                        choice(false, "Wi-Fi only", "Photos wait until this \(ThisDevice.name) is on Wi-Fi.", icon: .wifi)
                     }.accessibilityIdentifier("photosNetwork")
                     Toggle(isOn: $videos) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -922,7 +1006,7 @@ struct PhotoBackupCard: View {
             .sheet(isPresented: $menu) { menuSheet(state).environment(\.tokens, tokens) }
             .sheet(isPresented: $albums) { AlbumsSheet(photos: photos).environment(\.tokens, tokens) }
             .sheet(isPresented: $disconnecting) {
-                AsyncConfirm(title: "Stop backing up photos?", description: "Stop backing up photos from this iPhone. Every saved photo and version stays in My Drive and becomes editable. Nothing on this iPhone is deleted.",
+                AsyncConfirm(title: "Stop backing up photos?", description: "Stop backing up photos from this \(ThisDevice.name). Every saved photo and version stays in My Drive and becomes editable. Nothing on this \(ThisDevice.name) is deleted.",
                              confirm: "Stop backing up", danger: true) {
                     do { try await photos.disconnect(remove: true); return true } catch { workspace.fail(error); return false }
                 }.environment(\.tokens, tokens)
@@ -997,7 +1081,7 @@ private struct AlbumsSheet: View {
         VStack(spacing: 0) {
             SheetScaffold(title: "Albums to back up", description: "Photos in albums you turn off aren’t backed up. Photos already saved from them stay in the backup. Photos in several albums are saved in the first one.", divider: true, scrolls: true) {
                 VStack(alignment: .leading, spacing: 4) {
-                    if shown.isEmpty { Text(photos.albums.isEmpty ? "Loading albums…" : "No photos on this iPhone yet.").font(TypeScale.sm).foregroundStyle(tokens.text2) }
+                    if shown.isEmpty { Text(photos.albums.isEmpty ? "Loading albums…" : "No photos on this \(ThisDevice.name) yet.").font(TypeScale.sm).foregroundStyle(tokens.text2) }
                     ForEach(shown, id: \.self) { album in
                         let excluded = photos.state?.excludedAlbums.contains(PhotoPaths.safe(album)) == true
                         Toggle(album, isOn: Binding(get: { !excluded }, set: { on in

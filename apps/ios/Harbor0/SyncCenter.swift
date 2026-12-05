@@ -348,7 +348,7 @@ final class SyncCenter: ObservableObject {
             }
             if number > 200 { break }
         }
-        throw APIError(status: 0, message: "Could not create a folder for this sync on your iPhone.")
+        throw APIError(status: 0, message: "Could not create a folder for this sync on your \(ThisDevice.name).")
     }
     private static func bookmark(_ url: URL) throws -> (LocalPlace, String) {
         let scoped = url.startAccessingSecurityScopedResource()
@@ -357,7 +357,7 @@ final class SyncCenter: ObservableObject {
             throw APIError(status: 0, message: "Choose a real folder, not a shortcut.")
         }
         guard FileManager.default.isWritableFile(atPath: url.path) else {
-            throw APIError(status: 0, message: "harbor0 can’t write to this folder. Choose a folder on your iPhone or in iCloud Drive.")
+            throw APIError(status: 0, message: "harbor0 can’t write to this folder. Choose a folder on your \(ThisDevice.name) or in iCloud Drive.")
         }
         let data = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
         // The name the Files app shows, e.g. “harbor0” for this app's own folder.
@@ -393,7 +393,7 @@ final class SyncCenter: ObservableObject {
             name = folderName; cloudPath = parentPath
         }
         if let remoteId, snapshot.folders.contains(where: { $0.root.mode == .sync && $0.root.remoteId == remoteId }) {
-            throw APIError(status: 0, message: "This cloud folder already syncs to this iPhone.")
+            throw APIError(status: 0, message: "This cloud folder already syncs to this \(ThisDevice.name).")
         }
         if case .picked(let url) = local {
             let scoped = url.startAccessingSecurityScopedResource()

@@ -226,7 +226,8 @@ actor FileTransfers {
     func fetch(_ url: URL, name rawName: String, size: Int64?, hash: String?, progress: @escaping @MainActor @Sendable (String, Double?) -> Void) async throws -> URL {
         let name = try Self.safeName(rawName)
         try Self.validateStorageURL(url, apiURL: api.baseURL)
-        let (temporary, response) = try await storage.download(from: url)
+        let watcher = DownloadWatcher { fraction in Task { @MainActor in progress("Downloading \(name)…", fraction) } }
+        let (temporary, response) = try await storage.download(from: url, delegate: watcher)
         defer { try? FileManager.default.removeItem(at: temporary) }
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
         await progress("Checking \(name)…", nil)
@@ -261,5 +262,24 @@ actor FileTransfers {
         // No background transfers are retained in this first version.
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("HarborTransfers", isDirectory: true)
         try? FileManager.default.removeItem(at: scratch)
+    }
+}
+
+/// Reports a storage download's progress in whole percents as bytes arrive.
+private final class DownloadWatcher: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let report: @Sendable (Double) -> Void
+    private var observation: NSKeyValueObservation?
+    private var last = -1
+    private let lock = NSLock()
+    init(_ report: @escaping @Sendable (Double) -> Void) { self.report = report }
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        observation = task.progress.observe(\.fractionCompleted) { [weak self] progress, _ in
+            guard let self, progress.totalUnitCount > 0 else { return }
+            let percent = Int(progress.fractionCompleted * 100)
+            self.lock.lock(); defer { self.lock.unlock() }
+            guard percent != self.last else { return }
+            self.last = percent
+            self.report(Double(percent) / 100)
+        }
     }
 }

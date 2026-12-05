@@ -47,7 +47,7 @@ struct DevicesScreen: View {
         .sheet(item: $signingOut) { device in
             let here = device.id == current
             AsyncConfirm(title: "Sign out \(device.name)?",
-                         description: here ? "This is the iPhone you’re using. You’ll be signed out, and its sync and backups pause until you sign in again. Nothing is deleted."
+                         description: here ? "This is the \(ThisDevice.name) you’re using. You’ll be signed out, and its sync and backups pause until you sign in again. Nothing is deleted."
                             : "\(device.name) is signed out of harbor0. Its sync and backups pause, and resume when you sign in on it again. Nothing is deleted."
                                 + (device.platform == "WEB" ? " If it’s the browser you’re using now, you’ll need to sign in again." : ""),
                          confirm: "Sign out", danger: false) {
@@ -473,11 +473,12 @@ struct SettingsScreen: View {
                     EmailCard()
                     SyncBackupsCard()
                     AppearanceCard()
+                    BlockedAccountsCard()
                     Card(title: "Delete account", description: "You’ll be signed out everywhere right away. Your files, backups and transfers are kept for 30 days and then permanently deleted.") {
                         Button { deleting = true } label: { Icon(.trash, size: 16); Text("Delete account") }
                             .harborButton(.danger).accessibilityIdentifier("deleteAccount")
                     }
-                    Card(title: "Sign out", description: "harbor0 for iPhone · Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "") — Uploads and downloads run while the app is open. Photo backups run while harbor0 is open, and in the background when iOS allows.") {
+                    Card(title: "Sign out", description: "harbor0 for \(ThisDevice.name) · Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "") — Uploads and downloads run while the app is open. Photo backups run while harbor0 is open, and in the background when iOS allows.") {
                         Button { signingOut = true; Task { await workspace.signOut(); signingOut = false } } label: {
                             Icon(.logOut, size: 16); Text(signingOut ? "Signing out…" : "Sign out")
                         }
@@ -499,17 +500,80 @@ struct SettingsScreen: View {
     }
 }
 
-/// App Review wants the privacy policy reachable from inside the app, not only from the store listing.
+/// App Review wants the privacy policy and a way to reach support inside the app, not only on the store listing.
 private struct LegalCard: View {
     @Environment(\.openURL) private var openURL
     var body: some View {
-        Card(title: "Privacy and terms", description: "How harbor0 handles your data, and the terms for using it.") {
-            HStack(spacing: 8) {
-                Button { openURL(URL(string: "https://harbor0.com/privacy")!) } label: { Icon(.externalLink, size: 16); Text("Privacy policy") }
-                    .harborButton(.outline).accessibilityIdentifier("privacyPolicy")
-                Button { openURL(URL(string: "https://harbor0.com/terms")!) } label: { Icon(.externalLink, size: 16); Text("Terms of service") }
-                    .harborButton(.outline).accessibilityIdentifier("termsOfService")
+        Card(title: "Help, privacy and terms", description: "Get help or report a problem, see how harbor0 handles your data, and read the terms for using it.") {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { links }
+                VStack(alignment: .leading, spacing: 8) { links }
             }
+        }
+    }
+    @ViewBuilder private var links: some View {
+        Button { openURL(URL(string: "https://harbor0.com/support")!) } label: { Icon(.lifeBuoy, size: 16); Text("Contact support") }
+            .harborButton(.outline).accessibilityIdentifier("contactSupport")
+        Button { openURL(URL(string: "https://harbor0.com/privacy")!) } label: { Icon(.externalLink, size: 16); Text("Privacy policy") }
+            .harborButton(.outline).accessibilityIdentifier("privacyPolicy")
+        Button { openURL(URL(string: "https://harbor0.com/terms")!) } label: { Icon(.externalLink, size: 16); Text("Terms of service") }
+            .harborButton(.outline).accessibilityIdentifier("termsOfService")
+    }
+}
+
+/// Accounts blocked from Shared (Report or Block sender), with a way to unblock each.
+private struct BlockedAccountsCard: View {
+    private struct Blocked: Decodable, Identifiable {
+        let userId: String
+        let username: String?
+        let displayName: String
+        var id: String { userId }
+    }
+    @EnvironmentObject private var workspace: Workspace
+    @Environment(\.tokens) private var tokens
+    @State private var items: [Blocked]?
+    @State private var busy: String?
+    var body: some View {
+        Card(title: "Blocked accounts", description: "People you block can’t send you files or share anything with you.") {
+            if let items {
+                if items.isEmpty {
+                    Text("You haven’t blocked anyone.").font(TypeScale.sm).foregroundStyle(tokens.text2)
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { index, person in
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(person.displayName).font(TypeScale.baseMedium).lineLimit(1)
+                                    if let username = person.username { Text("@" + username).font(TypeScale.xs).foregroundStyle(tokens.text2) }
+                                }
+                                Spacer(minLength: 8)
+                                Button(busy == person.id ? "Unblocking…" : "Unblock") { unblock(person) }
+                                    .harborButton(.outline, size: .sm).disabled(busy != nil)
+                            }
+                            .padding(.vertical, 10)
+                            .overlay(alignment: .bottom) { if index < items.count - 1 { Hairline() } }
+                        }
+                    }
+                }
+            } else {
+                SkeletonRows(count: 1, tile: 0)
+            }
+        }
+        .task { await load() }
+    }
+    private func load() async {
+        let page: Page<Blocked>? = try? await workspace.api.request("/v1/blocked-users")
+        items = page?.items ?? items ?? []
+    }
+    private func unblock(_ person: Blocked) {
+        busy = person.id
+        Task {
+            do {
+                let _: EmptyResponse = try await workspace.api.request("/v1/blocked-users/\(person.userId)", method: "DELETE")
+                workspace.notify("\(person.displayName) is unblocked.")
+                await load()
+            } catch { workspace.fail(error) }
+            busy = nil
         }
     }
 }

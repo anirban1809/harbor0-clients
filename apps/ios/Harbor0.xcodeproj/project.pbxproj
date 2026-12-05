@@ -15,6 +15,7 @@
 		BD1DD26B9090B54B813A2A2E /* ProblemReports.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000A643332DDE9605105D06B /* ProblemReports.swift */; };
 		DB871A45DD34B6C83B9E8487 /* PhotoBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19BA31C1866C359542094B48 /* PhotoBackup.swift */; };
 		96E43BEF12C859F69DD2845B /* PhotosScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE3CCA29D007CB5B10548CED /* PhotosScreen.swift */; };
+		A1D3C0DE5EED0000000000B1 /* DevicePhotos.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D3C0DE5EED0000000000F1 /* DevicePhotos.swift */; };
 		8E32B57A994F1E4A501D8E01 /* ZipDriveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05E38276EDF1A0F0830E5947 /* ZipDriveTests.swift */; };
 		64EC572CE96AA258AA0928E9 /* ZipDrive.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3ECCBF8A2F1B14256C1B2AA0 /* ZipDrive.swift */; };
 		FCD40BEB65C4BA4BA066B300 /* PublicLinks.swift in Sources */ = {isa = PBXBuildFile; fileRef = F897D454D76B2925146AA498 /* PublicLinks.swift */; };
@@ -131,6 +132,7 @@
 		000A643332DDE9605105D06B /* ProblemReports.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProblemReports.swift; sourceTree = "<group>"; };
 		19BA31C1866C359542094B48 /* PhotoBackup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoBackup.swift; sourceTree = "<group>"; };
 		AE3CCA29D007CB5B10548CED /* PhotosScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotosScreen.swift; sourceTree = "<group>"; };
+		A1D3C0DE5EED0000000000F1 /* DevicePhotos.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevicePhotos.swift; sourceTree = "<group>"; };
 		05E38276EDF1A0F0830E5947 /* ZipDriveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZipDriveTests.swift; sourceTree = "<group>"; };
 		3ECCBF8A2F1B14256C1B2AA0 /* ZipDrive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZipDrive.swift; sourceTree = "<group>"; };
 		F897D454D76B2925146AA498 /* PublicLinks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PublicLinks.swift; sourceTree = "<group>"; };
@@ -268,6 +270,7 @@
 				000A643332DDE9605105D06B /* ProblemReports.swift */,
 				19BA31C1866C359542094B48 /* PhotoBackup.swift */,
 				AE3CCA29D007CB5B10548CED /* PhotosScreen.swift */,
+				A1D3C0DE5EED0000000000F1 /* DevicePhotos.swift */,
 				3ECCBF8A2F1B14256C1B2AA0 /* ZipDrive.swift */,
 				F897D454D76B2925146AA498 /* PublicLinks.swift */,
 				404ABD01A15C1B2A34E272E6 /* SettingsSections.swift */,
@@ -494,6 +497,7 @@
 				BD1DD26B9090B54B813A2A2E /* ProblemReports.swift in Sources */,
 				DB871A45DD34B6C83B9E8487 /* PhotoBackup.swift in Sources */,
 				96E43BEF12C859F69DD2845B /* PhotosScreen.swift in Sources */,
+				A1D3C0DE5EED0000000000B1 /* DevicePhotos.swift in Sources */,
 				64EC572CE96AA258AA0928E9 /* ZipDrive.swift in Sources */,
 				FCD40BEB65C4BA4BA066B300 /* PublicLinks.swift in Sources */,
 				B1CEA78CD37F9E49B84D1F25 /* SettingsSections.swift in Sources */,

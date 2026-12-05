@@ -42,7 +42,7 @@ try {
     try { await fetch(`http://127.0.0.1:${port}/health`); throw new Error(`Port ${port} is already in use; stop the previous test server first.`); }
     catch (error) { if (!error.cause) throw error; }
   }
-  await run('node', ['--import', 'tsx', 'scripts/local-setup.ts']);
+  await run('node', ['--import', 'tsx', 'backend/scripts/local-setup.ts']);
   await run('node', ['--import', 'tsx', 'apps/ios/enable-test-flags.ts']);
   const fixture = start('node', ['apps/ios/fixture-server.mjs']);
   const backend = start('node', ['--import', 'tsx', 'apps/backend/src/local.ts']);

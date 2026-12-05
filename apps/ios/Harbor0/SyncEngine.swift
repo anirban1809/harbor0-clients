@@ -352,7 +352,7 @@ actor SyncEngine {
                 throw APIError(status: 0, message: "Sync and backup folders must not overlap.")
             }
             if root.mode == .sync, other.mode == .sync, root.remoteId == other.remoteId {
-                throw APIError(status: 0, message: "This cloud folder is already synchronized on this iPhone.")
+                throw APIError(status: 0, message: "This cloud folder is already synchronized on this \(ThisDevice.name).")
             }
         }
     }
@@ -418,7 +418,7 @@ actor SyncEngine {
         }
     }
     func disconnectBackup(_ id: String) async throws {
-        guard let root = journal.root(id), root.mode == .backup else { throw APIError(status: 0, message: "Backup folder was not found on this iPhone.") }
+        guard let root = journal.root(id), root.mode == .backup else { throw APIError(status: 0, message: "Backup folder was not found on this \(ThisDevice.name).") }
         if let backupId = try await backupID(root) {
             let _: EmptyResponse = try await api.request("/v1/backups/\(backupId)", method: "DELETE")
         }
@@ -431,7 +431,7 @@ actor SyncEngine {
     }
     /// Archive: one last full backup, then the local copy is removed and only the cloud copy stays.
     func archiveBackup(_ id: String, archived: Bool) throws {
-        guard var root = journal.root(id), root.mode == .backup else { throw APIError(status: 0, message: "Backup folder was not found on this iPhone.") }
+        guard var root = journal.root(id), root.mode == .backup else { throw APIError(status: 0, message: "Backup folder was not found on this \(ThisDevice.name).") }
         if state.paused || root.paused { throw APIError(status: 0, message: "Resume backups before \(archived ? "archiving" : "restoring") this folder.") }
         if archived {
             if root.archive != nil { throw APIError(status: 0, message: "This folder is already archived.") }
@@ -448,7 +448,7 @@ actor SyncEngine {
         wake()
     }
     func backupNow(_ id: String) throws {
-        guard let root = journal.root(id), root.mode == .backup else { throw APIError(status: 0, message: "Backup folder was not found on this iPhone.") }
+        guard let root = journal.root(id), root.mode == .backup else { throw APIError(status: 0, message: "Backup folder was not found on this \(ThisDevice.name).") }
         if state.paused { throw APIError(status: 0, message: "Resume backups before backing up now.") }
         if root.archive != nil { throw APIError(status: 0, message: "Restore this archived folder before backing up.") }
         try backups.request(root)
@@ -534,7 +534,7 @@ actor SyncEngine {
     }
     private func recovered(_ root: SyncRoot, _ relativePath: String, _ kept: String) {
         state.issues.append(SyncIssue(id: UUID().uuidString, rootId: root.id, code: "FOLDER_RECOVERED",
-                                      message: "This folder was removed from sync elsewhere. The copy on this iPhone was kept under a new name and no longer syncs.",
+                                      message: "This folder was removed from sync elsewhere. The copy on this \(ThisDevice.name) was kept under a new name and no longer syncs.",
                                       relativePath: relativePath, conflictPath: kept, at: SyncClock.iso()))
         persistIssues()
         emit()

@@ -393,3 +393,166 @@ struct PublicLinksList: View {
         catch { self.error = error.localizedDescription }
     }
 }
+
+/// Files to make public links for, picked on the Photos page: one link each. `skipped` were picked but can't have one.
+struct LinkTargets: Identifiable {
+    struct Target: Identifiable { let id: String; let name: String }
+    let id = UUID()
+    let items: [Target]
+    var skipped = 0
+}
+
+/// Public links for several photos at once: one link per file, made together with the same expiry and password.
+/// Files that have a link already keep it. Each is managed on its own afterwards, in Shared → Links.
+struct PublicLinksSheet: View {
+    let targets: LinkTargets
+    @EnvironmentObject private var workspace: Workspace
+    @EnvironmentObject private var vault: E2eeVault
+    @Environment(\.tokens) private var tokens
+    @State private var allowance: LinkAllowance?
+    @State private var existing: [String: PublicLink]?
+    @State private var error: String?
+    @State private var busy = false
+    @State private var wrapping = false
+    @State private var expiry = "7"
+    @State private var usePassword = false
+    @State private var password = ""
+    @State private var copied = false
+    @State private var sharing: [URL] = []
+    private var encrypted: Bool { workspace.encrypted }
+    private var items: [LinkTargets.Target] { targets.items }
+
+    var body: some View {
+        SheetScaffold(title: items.count == 1 ? "Share with a link" : "Share \(items.count) with links", divider: true, scrolls: true) {
+            VStack(alignment: .leading, spacing: 14) {
+                if targets.skipped > 0 {
+                    AlertBanner(tone: .neutral, text: targets.skipped == 1 ? "1 photo isn’t backed up yet, so it has no link. Links are made only for what harbor0 has saved." : "\(targets.skipped) photos aren’t backed up yet, so they have no links. Links are made only for what harbor0 has saved.")
+                }
+                if let error { AlertBanner(tone: .danger, text: error) }
+                if let allowance, let existing {
+                    let missing = items.filter { existing[$0.id] == nil }
+                    if missing.isEmpty { linked(existing) }
+                    else if let reason = allowance.blockedReason { notice("Public links aren’t available yet", reason) }
+                    else if missing.count > allowance.limit - allowance.active {
+                        let left = max(0, allowance.limit - allowance.active)
+                        notice("Too many links", "You can have \(allowance.limit) public links at once, so \(left == 0 ? "no more" : "\(left) more") can be made. Pick fewer, or turn some off in Shared → Links.")
+                        if !existing.isEmpty { linked(existing) }
+                    } else { create(allowance, missing.count, already: items.count - missing.count) }
+                } else if error == nil { SkeletonRows(count: 2) }
+            }
+        }
+        .cardSurface(paint: false)
+        .modifier(TallSheet())
+        .task { await load() }
+        .sheet(isPresented: Binding(get: { !sharing.isEmpty }, set: { if !$0 { sharing = [] } })) {
+            ShareSheet(urls: sharing) { sharing = [] }.presentationDetents([.medium, .large])
+        }
+    }
+
+    private func notice(_ title: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Icon(.lock, size: 18).foregroundStyle(tokens.text2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(TypeScale.baseMedium)
+                Text(text).font(TypeScale.sm).foregroundStyle(tokens.text2).fixedSize(horizontal: false, vertical: true)
+            }
+        }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(tokens.fill2, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    @ViewBuilder private func create(_ allowance: LinkAllowance, _ count: Int, already: Int) -> some View {
+        if already > 0 {
+            Text("\(already) already \(already == 1 ? "has a link" : "have links"), kept as they are.").font(TypeScale.sm).foregroundStyle(tokens.text2)
+        }
+        Field(label: "Expires") {
+            Segmented(options: (linkExpiries + (allowance.neverExpires ? [("never", "Never")] : [])).map { SegmentOption(value: $0.0, label: $0.1) },
+                      selection: $expiry, fill: true, identifier: "linkExpiry")
+        }
+        Toggle(isOn: $usePassword) { Text("Require a password").font(TypeScale.baseMedium) }.tint(tokens.primary)
+        if usePassword {
+            Field(label: "Password", hint: "At least 4 characters") { PasswordInput(text: $password, newPassword: true, identifier: "linkPassword") }
+        }
+        Button { Task { await make() } } label: {
+            Icon(.link2, size: 16); Text(busy ? "Creating…" : count == 1 ? "Create link" : "Create \(count) links")
+        }
+        .harborButton(.primary, size: .lg, block: true)
+        .disabled(busy || (usePassword && password.count < 4) || (encrypted && vault.uploadKeys == nil))
+        .accessibilityIdentifier("createLinks")
+    }
+
+    @ViewBuilder private func linked(_ existing: [String: PublicLink]) -> some View {
+        let rows = items.compactMap { item in existing[item.id].map { (item, PublicLinks.shareable($0, keys: vault.readKeys)) } }
+        let urls = rows.compactMap(\.1)
+        if urls.count < rows.count { AlertBanner(tone: .warning, text: "Unlock your files to see these links") }
+        VStack(spacing: 0) {
+            ForEach(rows, id: \.0.id) { item, url in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.name).font(TypeScale.baseMedium).lineLimit(1).truncationMode(.middle)
+                    Text(url.map(shownLink) ?? "Locked").font(.system(size: 12, design: .monospaced)).foregroundStyle(tokens.text2)
+                        .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
+                .overlay(alignment: .bottom) { Hairline() }
+            }
+        }.accessibilityIdentifier("linkList")
+        if wrapping { HStack(spacing: 6) { Spinner(size: 12); Text("Encrypting…") }.font(TypeScale.xs).foregroundStyle(tokens.text2) }
+        else if rows.contains(where: { existing[$0.0.id]?.e2ee != nil }) {
+            HStack(spacing: 6) { Icon(.lock, size: 12); Text("End-to-end encrypted") }.font(TypeScale.xs).foregroundStyle(tokens.text2)
+        }
+        HStack(spacing: 8) {
+            Button {
+                UIPasteboard.general.string = urls.joined(separator: "\n"); copied = true
+            } label: { Icon(copied ? .check : .copy, size: 15); Text(copied ? "Copied" : urls.count == 1 ? "Copy link" : "Copy links") }
+                .harborButton(.primary, block: true).disabled(urls.isEmpty).accessibilityIdentifier("copyLinks")
+            Button { sharing = urls.compactMap(URL.init(string:)) } label: { Icon(.share2, size: 15); Text("Share") }
+                .harborButton(.outline, block: true).disabled(urls.isEmpty)
+        }
+        Text("Change or turn off each link in Shared → Links.").font(TypeScale.xs).foregroundStyle(tokens.text3)
+    }
+
+    private func load() async {
+        do {
+            async let allowed: LinkAllowance = workspace.api.request("/v1/links/allowance")
+            async let listed: Page<PublicLink> = workspace.api.request("/v1/links")
+            let (a, l) = try await (allowed, listed)
+            let wanted = Set(items.map(\.id))
+            var found: [String: PublicLink] = [:]
+            for link in l.items where link.disabledAt == nil && wanted.contains(link.driveItemId) && found[link.driveItemId] == nil {
+                if let end = Format.parse(link.expiresAt), end < Date() { continue }
+                found[link.driveItemId] = link
+            }
+            allowance = a; existing = found; error = nil
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func make() async {
+        busy = true; error = nil
+        defer { busy = false }
+        var made: [PublicLink] = []
+        do {
+            for item in items where existing?[item.id] == nil {
+                var body: [String: Any] = ["driveItemId": item.id, "expiresInDays": expiry == "never" ? NSNull() : Int(expiry)! as Any,
+                                           "password": usePassword ? password : NSNull()]
+                if encrypted {
+                    guard let keys = vault.uploadKeys else { throw e2eeLocked() }
+                    body["e2ee"] = ["secretWrap": try E2eeLinks.wrapSecret(keys, E2eeLinks.newSecret())]
+                }
+                struct Created: Decodable { let link: PublicLink }
+                let created: Created = try await workspace.api.request("/v1/links", method: "POST", body: body)
+                existing?[item.id] = created.link
+                allowance?.active += 1
+                made.append(created.link)
+            }
+        } catch { self.error = error.localizedDescription }
+        password = ""; usePassword = false
+        let urls = items.compactMap { existing?[$0.id] }.compactMap { PublicLinks.shareable($0, keys: vault.readKeys) }
+        if !urls.isEmpty && error == nil { UIPasteboard.general.string = urls.joined(separator: "\n"); copied = true }
+        // Encrypted links show nothing to a visitor until each file's name and key are wrapped with the link's secret.
+        if let keys = vault.readKeys, made.contains(where: { $0.e2ee != nil }) {
+            wrapping = true
+            defer { wrapping = false }
+            for link in made where link.e2ee != nil {
+                do { _ = try await PublicLinks.syncWraps(workspace.api, keys: keys, link: link) } catch { self.error = error.localizedDescription }
+            }
+        }
+    }
+}

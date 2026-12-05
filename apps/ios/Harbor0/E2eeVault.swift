@@ -47,7 +47,7 @@ struct KeychainE2eeCopies: E2eeCopyStore {
         let base = query(copy.userId)
         var status = SecItemUpdate(base as CFDictionary, values as CFDictionary)
         if status == errSecItemNotFound { status = SecItemAdd(base.merging(values) { _, new in new } as CFDictionary, nil) }
-        guard status == errSecSuccess else { throw APIError(status: 0, message: "Could not keep this iPhone unlocked securely. Try again.") }
+        guard status == errSecSuccess else { throw APIError(status: 0, message: "Could not keep this device unlocked securely. Try again.") }
     }
     func clear(_ userId: String) { SecItemDelete(query(userId) as CFDictionary) }
 }

@@ -128,7 +128,7 @@ final class Workspace: ObservableObject {
         restoreTried = true
         switch await vault.restore(api) {
         case .unlocked: unlocked()
-        case .removed: unlockNotice = "This iPhone was removed from your unlocked devices, so it needs your passphrase again."
+        case .removed: unlockNotice = "This \(ThisDevice.name) was removed from your unlocked devices, so it needs your passphrase again."
         case .failed: restoreTried = false
         case .noCopy: break
         }
@@ -202,11 +202,30 @@ final class WorkspaceCatalog: ObservableObject {
     var backupFolderIDs: [String: String] { Dictionary(backups.map { ($0.remoteRootDriveItemId, $0.id) }, uniquingKeysWith: { a, _ in a }) }
     var specialIDs: Set<String> { Set(syncFolders.map(\.id) + backups.map(\.remoteRootDriveItemId)) }
 
+    private var loadTask: Task<Void, Never>?
+    private var loadedAt: Date?
+    /// Sync folders, backups and devices. Callers arriving while a load is running wait for that one
+    /// instead of starting another (or returning before its answer is in).
     func load(_ api: HarborAPI) async {
-        async let sync: Void = loadSync(api)
-        async let backup: Void = loadBackups(api)
-        async let devices: Void = loadDevices(api)
-        _ = await (sync, backup, devices)
+        if let loadTask { return await loadTask.value }
+        let task = Task {
+            async let sync: Void = loadSync(api)
+            async let backup: Void = loadBackups(api)
+            async let devices: Void = loadDevices(api)
+            _ = await (sync, backup, devices)
+            if haveSync && haveBackups && syncError == nil && backupError == nil { loadedAt = Date() }
+        }
+        loadTask = task
+        await task.value
+        loadTask = nil
+    }
+    /// For a listing about to show: waits only while nothing has loaded yet, since which folders are
+    /// synced or backed up decides what a listing shows. After that a stale catalog (or `force`)
+    /// is loaded again in the background, so opening a folder costs one request, not four.
+    func prepare(_ api: HarborAPI, force: Bool = false, maxAge: TimeInterval = 60) async {
+        guard ready else { return await load(api) }
+        if !force, let loadedAt, Date().timeIntervalSince(loadedAt) < maxAge { return }
+        Task { await load(api) }
     }
     /// Usage for folders, 50 ids per request. The server caches ~60s, so ids fetched in the last 30s are skipped.
     func loadUsage(_ api: HarborAPI, ids: [String]) async {

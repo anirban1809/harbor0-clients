@@ -126,7 +126,7 @@ struct UnlockScreen: View {
                     }
                 }
                 Text(recovery ? "Enter the recovery key you saved when you turned on encryption, then choose a new passphrase."
-                     : "Signed in as \(workspace.account?.user.email ?? ""). Enter your encryption passphrase to read your files on this iPhone.")
+                     : "Signed in as \(workspace.account?.user.email ?? ""). Enter your encryption passphrase to read your files on this \(ThisDevice.name).")
                     .font(TypeScale.sm).foregroundStyle(tokens.text2).fixedSize(horizontal: false, vertical: true)
                 if let notice = workspace.unlockNotice { AlertBanner(tone: .warning, text: notice) }
                 Card {
@@ -145,8 +145,8 @@ struct UnlockScreen: View {
                         }
                         Toggle(isOn: $remember) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Remember this iPhone").font(TypeScale.baseMedium)
-                                Text("Stay unlocked until you sign out. Leave this off on a shared iPhone.").font(TypeScale.xs).foregroundStyle(tokens.text2)
+                                Text("Remember this \(ThisDevice.name)").font(TypeScale.baseMedium)
+                                Text("Stay unlocked until you sign out. Leave this off on a shared \(ThisDevice.name).").font(TypeScale.xs).foregroundStyle(tokens.text2)
                             }
                         }.tint(tokens.primary)
                         if let error { AlertBanner(tone: .danger, text: error).accessibilityIdentifier("unlockError") }
@@ -157,7 +157,7 @@ struct UnlockScreen: View {
                         .harborButton(.primary, size: .lg, block: true)
                         .disabled(busy || !ready)
                         .accessibilityIdentifier("unlock")
-                        Text("Your passphrase is checked on this iPhone and never sent to harbor0.")
+                        Text("Your passphrase is checked on this \(ThisDevice.name) and never sent to harbor0.")
                             .font(TypeScale.xs).foregroundStyle(tokens.text2)
                     }
                 }
@@ -197,7 +197,7 @@ struct EncryptedAccountNotice: View {
     var body: some View {
         PageScroll {
             EmptyStateView(icon: .lock, title: "Update harbor0 to open your files",
-                           description: "This account uses end-to-end encryption, which this version of harbor0 for iPhone can’t open. Update the app, or use harbor0 on the web.") {
+                           description: "This account uses end-to-end encryption, which this version of harbor0 for \(ThisDevice.name) can’t open. Update the app, or use harbor0 on the web.") {
                 Button("Try again") { workspace.api.clearEncryptionBlock(); Task { await workspace.refreshAccount() } }.harborButton(.outline)
             }
         }
@@ -259,9 +259,9 @@ struct EncryptionCard: View {
                 case .passphrase: ChangePassphraseSheet(model: model) { sheet = nil }
                 case .recovery: NewRecoveryKeySheet(model: model) { sheet = nil }
                 case .lock:
-                    ConfirmSheet(title: "Lock this iPhone?", description: "It forgets your key and removes its copy. You’ll need your passphrase to open your files here again.",
+                    ConfirmSheet(title: "Lock this \(ThisDevice.name)?", description: "It forgets your key and removes its copy. You’ll need your passphrase to open your files here again.",
                                  confirm: "Lock", busy: model.busy) {
-                        Task { await vault.lock(workspace.api); sheet = nil; model.notice = "This iPhone is locked."; await model.load(workspace.api) }
+                        Task { await vault.lock(workspace.api); sheet = nil; model.notice = "This \(ThisDevice.name) is locked."; await model.load(workspace.api) }
                     }
                 }
             }.environment(\.tokens, tokens).environmentObject(workspace).environmentObject(vault)
@@ -284,13 +284,13 @@ struct EncryptionCard: View {
         Text(decrypting ? "Turning off since \(day(info?.decryptingSince)). harbor0 on the web is decrypting your files; keep it open. New uploads are stored unencrypted."
              : "On since \(day(info?.enabledAt ?? workspace.account?.user.e2ee?.enabledAt)). Only your devices can read your files and file names.")
             .font(TypeScale.sm).foregroundStyle(tokens.text2).fixedSize(horizontal: false, vertical: true)
-        row(icon: .smartphone, title: "This iPhone",
+        row(icon: ThisDevice.icon, title: "This \(ThisDevice.name)",
             text: vault.locked ? "Locked. Enter your passphrase in My Drive to see your files and back up photos." : vault.remembered ? "Stays unlocked until you sign out or lock it." : "Unlocked for this session · locks when the app closes.",
             badge: vault.locked ? ("Locked", .warning) : ("Unlocked", .success)) {
             if !vault.locked {
                 HStack(spacing: 8) {
                     if !vault.remembered {
-                        Button("Remember") { Task { _ = await model.run(workspace.api, done: "This iPhone stays unlocked.") { try await vault.rememberPhone(workspace.api) } } }
+                        Button("Remember") { Task { _ = await model.run(workspace.api, done: "This \(ThisDevice.name) stays unlocked.") { try await vault.rememberPhone(workspace.api) } } }
                             .harborButton(.outline, size: .sm).disabled(model.busy)
                     }
                     Button("Lock") { sheet = .lock }.harborButton(.outline, size: .sm).disabled(model.busy).accessibilityIdentifier("lockPhone")
@@ -326,7 +326,7 @@ struct EncryptionCard: View {
                 HStack(spacing: 10) {
                     IconTile(icon: ["IOS", "ANDROID"].contains(device.platform ?? "") ? .smartphone : .laptop, size: 32)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(device.name + (device.id == vault.deviceRecord ? " (this iPhone)" : "")).font(TypeScale.smMedium).lineLimit(1)
+                        Text(device.name + (device.id == vault.deviceRecord ? " (this \(ThisDevice.name))" : "")).font(TypeScale.smMedium).lineLimit(1)
                         Text(device.remember == false ? "This session only · locks when the app closes" : "Remembered · last used \(day(device.lastUsedAt))")
                             .font(TypeScale.xs).foregroundStyle(tokens.text2)
                     }
@@ -487,13 +487,13 @@ struct EnrollSheet: View {
                         PassphraseField(label: "Encryption passphrase", text: $passphrase, meter: true, identifier: "newPassphrase")
                         Button("Suggest a passphrase") { passphrase = Passphrase.suggest(); confirm = "" }.harborButton(.link).font(TypeScale.sm)
                         PassphraseField(label: "Confirm encryption passphrase", text: $confirm, identifier: "confirmPassphrase")
-                        Text("Your passphrase never leaves this iPhone, so we can’t reset it by email. Save it in your password manager.")
+                        Text("Your passphrase never leaves this \(ThisDevice.name), so we can’t reset it by email. Save it in your password manager.")
                             .font(TypeScale.xs).foregroundStyle(tokens.text2).fixedSize(horizontal: false, vertical: true)
                     case 3:
                         Text("If you forget your passphrase, this key is the only way back into your files. It’s shown once.")
                             .font(TypeScale.sm).foregroundStyle(tokens.text2).fixedSize(horizontal: false, vertical: true)
                         RecoveryKeyView(key: key)
-                        Text("Keep it somewhere other than this iPhone, such as your password manager or on paper. Anyone with this key and your sign-in can read your files.")
+                        Text("Keep it somewhere other than this \(ThisDevice.name), such as your password manager or on paper. Anyone with this key and your sign-in can read your files.")
                             .font(TypeScale.xs).foregroundStyle(tokens.text2).fixedSize(horizontal: false, vertical: true)
                         Toggle("I’ve saved my recovery key", isOn: $saved).tint(tokens.primary).font(TypeScale.sm)
                     default:
@@ -503,7 +503,7 @@ struct EnrollSheet: View {
                             Text("That doesn’t match. Check the key you saved.").font(TypeScale.xs).foregroundStyle(tokens.dangerText)
                         }
                         SectionTitle(text: "What happens next")
-                        bullet("New uploads from this iPhone are encrypted straight away.", "Open harbor0 on the web to re-encrypt your existing files in the background. Once a file is encrypted, its unencrypted copy is deleted from our servers. Other devices ask for your passphrase once.")
+                        bullet("New uploads from this \(ThisDevice.name) are encrypted straight away.", "Open harbor0 on the web to re-encrypt your existing files in the background. Once a file is encrypted, its unencrypted copy is deleted from our servers. Other devices ask for your passphrase once.")
                     }
                     if let error { AlertBanner(tone: .danger, text: error) }
                 }

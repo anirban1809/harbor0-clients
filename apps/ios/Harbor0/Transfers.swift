@@ -1,6 +1,7 @@
 import SwiftUI
 import Combine
 import UniformTypeIdentifiers
+import Photos
 
 enum UploadPhase: String { case queued, hashing, uploading, paused, done, failed }
 
@@ -120,7 +121,10 @@ struct ZipStatus: Equatable {
     var bytes: Int64 = 0
     var currentFile: String?
     var total: Int64?
+    /// How much of the finished ZIP has downloaded, 0…1, once it is downloading.
+    var downloaded: Double?
     var percent: Int? {
+        if phase == .downloading { return downloaded.map { Int($0 * 100) } }
         guard phase == .building, let total else { return nil }
         return total == 0 ? 100 : min(100, Int(Double(bytes) / Double(total) * 100))
     }
@@ -140,6 +144,8 @@ struct ZipStatus: Equatable {
 final class TransferCenter: ObservableObject {
     @Published private(set) var uploads: [FileUpload] = []
     @Published private(set) var downloadLabel: String?
+    /// How far the current download (or version upload) has got, 0…1; nil while it can't be measured.
+    @Published private(set) var downloadProgress: Double?
     @Published private(set) var zip: ZipStatus?
     @Published var previewURL: URL?
     /// A video or audio file playing as it is read.
@@ -157,6 +163,8 @@ final class TransferCenter: ObservableObject {
     private var zipTask: Task<Void, Never>?
     private var generation = UUID()
     var notify: ((String) -> Void)?
+    /// Library assets just made from drive items, by asset id: the photo backup leaves them out.
+    var savedToPhotos: (([String: PhotoCopy]) -> Void)?
 
     init(api: HarborAPI) {
         self.api = api
@@ -197,6 +205,40 @@ final class TransferCenter: ObservableObject {
             return urls
         } done: { [weak self] urls in self?.shareURLs = urls }
     }
+    /// Prepares files with `work`, showing its progress with Cancel as a download does, then offers them in the share sheet.
+    func share(label: String, work: @escaping (@escaping @MainActor @Sendable (String, Double?) -> Void) async throws -> [URL]) {
+        download(label: label, work: work) { [weak self] urls in self?.shareURLs = urls }
+    }
+    /// Downloads photos and videos and adds them to this iPhone's Photos library.
+    func saveToPhotos(_ items: [DriveItem]) {
+        download(label: items.count == 1 ? "Downloading \(items[0].name)…" : "Downloading \(items.count) photos and videos…") { [files] update in
+            var urls: [URL] = []
+            do {
+                for (index, item) in items.enumerated() {
+                    urls.append(try await files.download(["driveItemId": item.id], name: item.name) { text, fraction in
+                        update(items.count == 1 ? text : "Downloading \(index + 1) of \(items.count)…", fraction)
+                    })
+                }
+            } catch { urls.forEach(FileTransfers.removePreview); throw error }
+            return urls
+        } done: { [weak self] urls in
+            Task { @MainActor in
+                let result = await PhotoLibrarySaver.add(Swift.zip(urls, items).map { ($0, $1) })
+                urls.forEach(FileTransfers.removePreview)
+                guard let self else { return }
+                switch result {
+                case .denied: self.error = "Allow harbor0 to add photos in Settings, then try again."
+                case .added(let created, let failed):
+                    let added = created.count
+                    self.savedToPhotos?(created)
+                    if added == 0 { self.error = failed == 1 ? "Photos can’t add this file. Its format isn’t supported." : "Photos can’t add these files. Their format isn’t supported."; return }
+                    var message = added == urls.count && urls.count == 1 ? "Saved to Photos." : "Saved \(added) to Photos."
+                    if failed > 0 { message += " \(failed) couldn’t be added, as Photos doesn’t support their format." }
+                    self.notify?(message)
+                }
+            }
+        }
+    }
     func saveEntry(transferID: String, entry: ManifestEntry) {
         download(label: "Downloading \(entry.displayName)…") { [files] update in
             [try await files.download(["transferId": transferID, "entryId": entry.id], name: entry.displayName, progress: update)]
@@ -205,14 +247,16 @@ final class TransferCenter: ObservableObject {
     private func download(label: String, work: @escaping (@escaping @MainActor @Sendable (String, Double?) -> Void) async throws -> [URL], done: @escaping ([URL]) -> Void) {
         guard downloadTask == nil else { return }
         downloadLabel = label
+        downloadProgress = nil
         error = nil
         let stamp = generation
         downloadTask = Task {
-            defer { if generation == stamp { downloadLabel = nil; downloadTask = nil } }
+            defer { if generation == stamp { downloadLabel = nil; downloadProgress = nil; downloadTask = nil } }
             do {
-                let urls = try await work { [weak self] text, _ in
+                let urls = try await work { [weak self] text, fraction in
                     guard let self, self.generation == stamp else { return }
                     self.downloadLabel = text
+                    self.downloadProgress = fraction
                 }
                 guard generation == stamp, !Task.isCancelled else { urls.forEach(FileTransfers.removePreview); return }
                 done(urls)
@@ -229,14 +273,16 @@ final class TransferCenter: ObservableObject {
     func uploadVersion(_ source: URL, of item: DriveItem) {
         guard downloadTask == nil else { return }
         downloadLabel = "Uploading a new version of \(item.name)…"
+        downloadProgress = nil
         error = nil
         let stamp = generation
         downloadTask = Task {
-            defer { if generation == stamp { downloadLabel = nil; downloadTask = nil } }
+            defer { if generation == stamp { downloadLabel = nil; downloadProgress = nil; downloadTask = nil } }
             do {
-                try await files.uploadVersion(source, of: item) { [weak self] text, _ in
+                try await files.uploadVersion(source, of: item) { [weak self] text, fraction in
                     guard let self, self.generation == stamp else { return }
                     self.downloadLabel = text
+                    self.downloadProgress = fraction
                 }
                 guard generation == stamp else { return }
                 revision += 1
@@ -296,7 +342,10 @@ final class TransferCenter: ObservableObject {
                     throw APIError(status: 0, message: "The ZIP download is unavailable. Please try again.")
                 }
                 zip?.phase = .downloading
-                let file = try await files.fetch(url, name: item.name + ".zip", size: ready.sizeBytes, hash: ready.contentHash) { _, _ in }
+                let file = try await files.fetch(url, name: item.name + ".zip", size: ready.sizeBytes, hash: ready.contentHash) { [weak self] _, fraction in
+                    guard let self, self.generation == stamp, let fraction else { return }
+                    self.zip?.downloaded = fraction
+                }
                 guard generation == stamp, !Task.isCancelled else { FileTransfers.removePreview(file); return }
                 shareURLs = [file]
                 notify?("\(item.name).zip is ready to save.")
@@ -448,11 +497,39 @@ final class TransferCenter: ObservableObject {
         downloadTask?.cancel(); zipTask?.cancel()
         for job in jobs.values { job.stopped = true; job.task?.cancel() }
         jobs = [:]; batchFolders = [:]; uploads = []
-        downloadLabel = nil; zip = nil; error = nil
+        downloadLabel = nil; downloadProgress = nil; zip = nil; error = nil
         showingPreview = false
         stream = nil
         dismissPreview()
         finishSharing()
+    }
+}
+
+/// Adds downloaded files to this iPhone's Photos library, each on its own so one unsupported file doesn't stop the rest.
+enum PhotoLibrarySaver {
+    enum Result { case denied, added([String: PhotoCopy], failed: Int) }
+    /// Each file with the drive item it was downloaded from; the result maps each new asset to that item.
+    static func add(_ files: [(URL, DriveItem)]) async -> Result {
+        var status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+        if status == .notDetermined { status = await PHPhotoLibrary.requestAuthorization(for: .addOnly) }
+        guard status == .authorized || status == .limited else { return .denied }
+        var added: [String: PhotoCopy] = [:], failed = 0
+        for (url, item) in files {
+            let type = UTType(filenameExtension: url.pathExtension.lowercased())
+            let video = type?.conforms(to: .movie) == true || type?.conforms(to: .video) == true
+            var created: String?
+            do {
+                try await PHPhotoLibrary.shared().performChanges {
+                    let options = PHAssetResourceCreationOptions()
+                    options.originalFilename = url.lastPathComponent
+                    let request = PHAssetCreationRequest.forAsset()
+                    request.addResource(with: video ? .video : .photo, fileURL: url, options: options)
+                    created = request.placeholderForCreatedAsset?.localIdentifier
+                }
+                if let created { added[created] = PhotoCopy(itemId: item.id, name: item.name) }
+            } catch { failed += 1 }
+        }
+        return .added(added, failed: failed)
     }
 }
 

@@ -66,6 +66,6 @@ enum Format {
     }
     /// The phone row's meta line: "4.2 MB · Sep 30, 2026" or "Folder · Sep 30, 2026".
     static func meta(_ item: DriveItem) -> String {
-        (item.isFolder ? "Folder" : size(item.sizeBytes)) + " · " + date(item.deletedAt ?? item.updatedAt)
+        (item.isFolder ? "Folder" : size(item.sizeBytes)) + " · " + date(item.deletedAt ?? item.modifiedTime)
     }
 }

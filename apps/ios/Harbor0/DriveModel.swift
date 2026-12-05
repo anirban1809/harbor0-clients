@@ -76,13 +76,13 @@ struct DriveFilters: Equatable {
         let result = items.filter { item in
             (showSystem || !Self.isSystem(item.name)) &&
             (type == "all" || (type == "folders" ? item.isFolder : type == "files" ? !item.isFolder : item.mimeType?.hasPrefix(type + "/") == true)) &&
-            (modified == "all" || (Format.parse(item.updatedAt).map { $0.timeIntervalSince1970 >= now.timeIntervalSince1970 - days * 86400 } ?? false))
+            (modified == "all" || (Format.parse(item.modifiedTime).map { $0.timeIntervalSince1970 >= now.timeIntervalSince1970 - days * 86400 } ?? false))
         }
         let parts = sort.split(separator: "-")
         let field = parts.first.map(String.init) ?? "modified", descending = parts.last == "desc"
         // Each date is read once, not in every comparison: parsing dates is most of a sort's time.
         let times: [String: Double] = field == "name" || field == "size" ? [:] : Dictionary(
-            result.map { ($0.id, Format.parse(field == "created" ? $0.createdAt : $0.updatedAt)?.timeIntervalSince1970 ?? 0) },
+            result.map { ($0.id, Format.parse(field == "created" ? $0.createdTime : $0.modifiedTime)?.timeIntervalSince1970 ?? 0) },
             uniquingKeysWith: { first, _ in first })
         return result.sorted { a, b in
             if foldersFirst && a.isFolder != b.isFolder { return a.isFolder }
@@ -128,6 +128,16 @@ final class DriveModel: ObservableObject {
     private var loadedKey = ""
     private var ancestry: [String: DriveItem] = [:]
     private var generation = UUID()
+    /// The last listing of recently opened folders, in memory only, most recent last.
+    private struct Listing { let items: [DriveItem]; let cursor: String?; let pages: Int; let unlocked: Bool }
+    private var listings: [String: Listing] = [:]
+    private var listingOrder: [String] = []
+    private func remember(_ key: String, _ listing: Listing) {
+        listings[key] = listing
+        listingOrder.removeAll { $0 == key }
+        listingOrder.append(key)
+        while listingOrder.count > 40 { listings[listingOrder.removeFirst()] = nil }
+    }
 
     var parentID: String? { trail.last?.id }
     var inFolder: Bool { !trail.isEmpty }
@@ -143,6 +153,7 @@ final class DriveModel: ObservableObject {
         location = .cloud; trail = []; items = []; nextCursor = nil
         loading = true; loadError = nil; filters = DriveFilters(); selected = []; scope = "all"
         searchLocations = [:]; pages = 1; loadedKey = ""; ancestry = [:]; place = nil; placeDevice = nil
+        listings = [:]; listingOrder = []
     }
 
     // MARK: Navigation
@@ -257,12 +268,23 @@ final class DriveModel: ObservableObject {
 
     // MARK: Loading
 
-    func load(workspace: Workspace, more: Bool = false, silent: Bool = false) async {
+    /// `force`: a pull to refresh, which also reloads the synced folders and backups.
+    func load(workspace: Workspace, more: Bool = false, silent: Bool = false, force: Bool = false) async {
         let query = workspace.query.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = [parentID ?? "root", query, scope, location.rawValue].joined(separator: "|")
+        let unlocked = workspace.vault.view.keys != nil
         if more { pages += 1 } else if key != loadedKey { pages = 1 }
         let fresh = key != loadedKey
-        if fresh && !silent { loading = true; loadError = nil; items = []; nextCursor = nil }
+        if fresh && !silent {
+            loadError = nil
+            // A folder seen before shows its last listing at once while the current one loads. Names decrypted
+            // while unlocked are never shown once the vault is locked (and the other way round).
+            if query.isEmpty, let cached = listings[key], cached.unlocked == unlocked {
+                items = cached.items; nextCursor = cached.cursor; pages = cached.pages; loading = false
+            } else {
+                loading = true; items = []; nextCursor = nil
+            }
+        }
         refreshing = true
         let stamp = UUID()
         generation = stamp
@@ -272,7 +294,7 @@ final class DriveModel: ObservableObject {
             ? "/v1/search?q=" + Self.encode(query)
             : "/v1/drive/folders/\(parentID ?? "root")/children"
         do {
-            async let catalog: Void = workspace.catalog.load(api)
+            async let catalog: Void = workspace.catalog.prepare(api, force: force)
             var result: [DriveItem] = []
             var cursor: String?
             var seen = Set<String>()
@@ -301,6 +323,7 @@ final class DriveModel: ObservableObject {
             items = listing
             nextCursor = cursor
             loadedKey = key
+            if query.isEmpty { remember(key, Listing(items: listing, cursor: cursor, pages: pages, unlocked: unlocked)) }
             loadError = nil
             let visible = Set(entries(workspace: workspace).map(\.id))
             selected = selected.filter { visible.contains($0) }

@@ -198,8 +198,8 @@ struct BackupsScreen: View {
 
     private var removed: Bool { model.root?.state == "REMOVED" }
     private var archived: Bool { model.root?.state == "ARCHIVED" }
-    private var deviceName: String { local(model.root) != nil ? "this iPhone" : model.root?.deviceName ?? "the source computer" }
-    private func device(_ root: BackupRoot?) -> String { local(root) != nil ? "This iPhone" : root?.deviceName ?? "Another computer" }
+    private var deviceName: String { local(model.root) != nil ? "this \(ThisDevice.name)" : model.root?.deviceName ?? "the source computer" }
+    private func device(_ root: BackupRoot?) -> String { local(root) != nil ? "This \(ThisDevice.name)" : root?.deviceName ?? "Another computer" }
     private var location: String { ([model.root?.localPathDisplayName].compactMap { $0 } + model.trail.map(\.name)).joined(separator: " / ") }
 
     private var status: (BackupTone, String, String) {
@@ -210,8 +210,8 @@ struct BackupsScreen: View {
         if removed { return (.stopped, "Stopped", "No new versions are saved. The backed-up files are now regular files in My Drive → Cloud.") }
         if archived { return (.archived, "Archived", "Backups are stopped and the folder was removed from \(deviceName). Its files and versions are kept here.") }
         if let folder = local(root) {
-            if folder.root.archive == .pending || folder.root.archive == .removing { return (.busy, "Archiving", "Saving everything one last time, then removing the files from this iPhone.") }
-            if folder.root.archive == .restoring { return (.busy, "Restoring", "Downloading the saved files back to this iPhone.") }
+            if folder.root.archive == .pending || folder.root.archive == .removing { return (.busy, "Archiving", "Saving everything one last time, then removing the files from this \(ThisDevice.name).") }
+            if folder.root.archive == .restoring { return (.busy, "Restoring", "Downloading the saved files back to this \(ThisDevice.name).") }
             if folder.root.paused || sync.snapshot.state.paused { return (.paused, "Paused", "No new versions are saved until you resume. Saved versions are still here.") }
             if sync.snapshot.state.active?.rootId == folder.id { return (.busy, "Backing up", "Saving \(SyncPaths.basename(sync.snapshot.state.active!.relativePath))…") }
         }
@@ -294,7 +294,7 @@ struct BackupsScreen: View {
             }
             HStack(spacing: 6) {
                 if root.archive == .archived {
-                    Button { localAction("Restoring \(root.name) to this iPhone.") { try await sync.archive(folder, false) } } label: {
+                    Button { localAction("Restoring \(root.name) to this \(ThisDevice.name).") { try await sync.archive(folder, false) } } label: {
                         Icon(.archiveRestore, size: 14); Text("Restore folder")
                     }.harborButton(.primary, size: .sm).disabled(model.busy).accessibilityIdentifier("unarchiveBackup")
                 } else {
@@ -460,7 +460,7 @@ struct BackupsScreen: View {
         switch current {
         case .stop:
             AsyncConfirm(title: "Stop backing up \(name)?",
-                         description: "No new versions will be saved. Everything already backed up moves to My Drive → Cloud as regular files. Nothing on \(local(model.root) != nil ? "this iPhone" : "your computer") is deleted.",
+                         description: "No new versions will be saved. Everything already backed up moves to My Drive → Cloud as regular files. Nothing on \(local(model.root) != nil ? "this \(ThisDevice.name)" : "your computer") is deleted.",
                          confirm: "Stop backing up", cancel: "Keep backing up") {
                 await act("Stopped backing up \(name). Its files are in My Drive → Cloud.") {
                     if let folder = local(model.root) { try await sync.disconnectBackup(folder) }
@@ -469,10 +469,10 @@ struct BackupsScreen: View {
             }
         case .archive:
             AsyncConfirm(title: "Archive \(name)?",
-                         description: "harbor0 backs up everything one last time, then removes the files from this iPhone. They stay in Backups with all their versions, and you can restore the folder later.",
-                         note: "Files that change or can’t be backed up are kept on this iPhone.",
+                         description: "harbor0 backs up everything one last time, then removes the files from this \(ThisDevice.name). They stay in Backups with all their versions, and you can restore the folder later.",
+                         note: "Files that change or can’t be backed up are kept on this \(ThisDevice.name).",
                          confirm: "Archive", danger: false) {
-                await act("Archiving \(name). Files are removed from this iPhone after a final backup.") {
+                await act("Archiving \(name). Files are removed from this \(ThisDevice.name) after a final backup.") {
                     guard let folder = local(model.root) else { return }
                     try await sync.archive(folder, true)
                 }

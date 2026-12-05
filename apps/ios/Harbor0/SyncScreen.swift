@@ -20,7 +20,7 @@ enum SyncFiles {
         UIApplication.shared.open(target)
     }
     static func place(_ root: SyncRoot) -> String {
-        root.place.documents != nil ? "On My iPhone › harbor0 › \(root.name)" : root.name
+        root.place.documents != nil ? "On My \(ThisDevice.name) › harbor0 › \(root.name)" : root.name
     }
 }
 
@@ -41,7 +41,7 @@ struct SyncScreen: View {
         PageScroll {
             VStack(alignment: .leading, spacing: 16) {
                 PageTitle(text: "Sync")
-                Text("Synced folders are kept in the cloud, and this iPhone and your other devices download changes from there. Files appear in the Files app, and changes you make there sync automatically.")
+                Text("Synced folders are kept in the cloud, and this \(ThisDevice.name) and your other devices download changes from there. Files appear in the Files app, and changes you make there sync automatically.")
                     .font(TypeScale.sm).foregroundStyle(tokens.text2).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
                 if let error = sync.startError {
                     AlertBanner(tone: .danger, text: "Sync couldn’t start: \(error)", actionLabel: "Try again") { workspace.startSync(force: true) }
@@ -97,9 +97,9 @@ struct SyncScreen: View {
         return Card {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
-                    IconTile(icon: .smartphone, size: 40, iconSize: 18, radius: 10, active: true)
+                    IconTile(icon: ThisDevice.icon, size: 40, iconSize: 18, radius: 10, active: true)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("This iPhone").font(TypeScale.baseMedium.weight(.semibold))
+                        Text("This \(ThisDevice.name)").font(TypeScale.baseMedium.weight(.semibold))
                         Text(detail(snapshot)).font(TypeScale.sm).foregroundStyle(tokens.text2).lineLimit(2)
                     }
                     Spacer(minLength: 8)
@@ -130,7 +130,7 @@ struct SyncScreen: View {
     private func detail(_ snapshot: SyncSnapshot) -> String {
         let state = snapshot.state
         if !sync.ready { return sync.startError == nil ? "Starting…" : "Not running" }
-        if snapshot.folders.isEmpty { return "No folders sync to this iPhone yet." }
+        if snapshot.folders.isEmpty { return "No folders sync to this \(ThisDevice.name) yet." }
         if state.paused { return "Paused. Nothing uploads or downloads until you resume." }
         if !state.online { return "Offline. Changes sync when your connection returns." }
         if state.queued > 0 { return "\(Format.count(state.queued, "change")) waiting to sync" }
@@ -162,7 +162,7 @@ struct SyncScreen: View {
         case "FOLDER_MISSING": "\(folder?.root.name ?? "A folder") is unavailable"
         case "PERMISSION_DENIED": "harbor0 can’t access \(folder?.root.name ?? "a folder")"
         case "STORAGE_QUOTA_EXCEEDED": "Your storage is full"
-        case "DISK_FULL": "This iPhone is out of space"
+        case "DISK_FULL": "This \(ThisDevice.name) is out of space"
         case "MAPPING_REQUIRED": "Choose a cloud folder"
         default: issue.relativePath.map(SyncPaths.basename) ?? "Sync problem"
         }
@@ -220,10 +220,10 @@ struct SyncScreen: View {
                                 Text("From \(invite.owner.displayName) · @\(invite.owner.username)").font(TypeScale.xs).foregroundStyle(tokens.text2)
                             }
                         }
-                        Text("Everyone in this folder can add, edit, rename and delete files. Accept to choose where it syncs on this iPhone.")
+                        Text("Everyone in this folder can add, edit, rename and delete files. Accept to choose where it syncs on this \(ThisDevice.name).")
                             .font(TypeScale.xs).foregroundStyle(tokens.text2).fixedSize(horizontal: false, vertical: true)
                         HStack(spacing: 6) {
-                            Button(invite.syncState == "ACCEPTED" ? "Sync to this iPhone" : "Accept") { setup = .init(invitation: invite) }
+                            Button(invite.syncState == "ACCEPTED" ? "Sync to this \(ThisDevice.name)" : "Accept") { setup = .init(invitation: invite) }
                                 .harborButton(.primary, size: .sm).accessibilityIdentifier("acceptInvite-" + invite.name)
                             if invite.syncState != "ACCEPTED" {
                                 Button("Decline") { confirm = .decline(invite) }.harborButton(.ghost, size: .sm)
@@ -243,18 +243,18 @@ struct SyncScreen: View {
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         // With nothing on this iPhone yet, the folders from other devices are the likely next step.
         if folders.isEmpty { otherDevices(elsewhere) }
-        SectionTitle(text: "On this iPhone")
+        SectionTitle(text: "On this \(ThisDevice.name)")
         if folders.isEmpty {
             if elsewhere.isEmpty {
                 EmptyStateView(icon: .refreshCw, title: "No folders sync here yet",
-                               description: "Choose a folder on this iPhone, a folder from My Drive, or one that already syncs with your computer. It stays the same everywhere it syncs.",
+                               description: "Choose a folder on this \(ThisDevice.name), a folder from My Drive, or one that already syncs with your computer. It stays the same everywhere it syncs.",
                                compact: true) {
                     Button { setup = .init() } label: { Icon(.plus, size: 14); Text("Sync a folder") }
                         .harborButton(.outline).disabled(!sync.ready)
                 }
                 .modifier(CardChrome())
             } else {
-                Text("No folders sync to this iPhone yet. Choose one above, or use Sync a folder for any other folder.")
+                Text("No folders sync to this \(ThisDevice.name) yet. Choose one above, or use Sync a folder for any other folder.")
                     .font(TypeScale.sm).foregroundStyle(tokens.text2).fixedSize(horizontal: false, vertical: true)
             }
         } else {
@@ -289,7 +289,7 @@ struct SyncScreen: View {
         if !elsewhere.isEmpty || catalog.syncError != nil || (!catalog.haveSync && catalog.loadingSync) {
             VStack(alignment: .leading, spacing: 4) {
                 SectionTitle(text: "On your other devices")
-                Text("These folders sync on your computers or other phones. Sync one to keep its files on this iPhone too.")
+                Text("These folders sync on your computers or other phones. Sync one to keep its files on this \(ThisDevice.name) too.")
                     .font(TypeScale.xs).foregroundStyle(tokens.text2).fixedSize(horizontal: false, vertical: true)
             }
             if let error = catalog.syncError, elsewhere.isEmpty {
@@ -310,7 +310,7 @@ struct SyncScreen: View {
                                     Text(devices(item)).font(TypeScale.xs).foregroundStyle(tokens.text2).lineLimit(1)
                                 }
                                 Spacer(minLength: 8)
-                                Text("Sync to iPhone").font(TypeScale.smMedium).foregroundStyle(tokens.accentText)
+                                Text("Sync to \(ThisDevice.name)").font(TypeScale.smMedium).foregroundStyle(tokens.accentText)
                                     .padding(.horizontal, 10).frame(height: 30)
                                     .background(tokens.accentSoft, in: Capsule())
                             }
@@ -319,7 +319,7 @@ struct SyncScreen: View {
                         .buttonStyle(PressStyle())
                         .disabled(!sync.ready)
                         .overlay(alignment: .top) { if index > 0 { Hairline() } }
-                        .accessibilityLabel("\(item.name), \(devices(item)). Sync to this iPhone")
+                        .accessibilityLabel("\(item.name), \(devices(item)). Sync to this \(ThisDevice.name)")
                         .accessibilityIdentifier("syncHere-" + item.name)
                     }
                 }
@@ -369,10 +369,10 @@ struct SyncScreen: View {
     @ViewBuilder private func confirmSheet(_ current: SyncConfirm) -> some View {
         switch current {
         case .stop(let folder):
-            AsyncConfirm(title: "Stop syncing \(folder.root.name) on this iPhone?",
+            AsyncConfirm(title: "Stop syncing \(folder.root.name) on this \(ThisDevice.name)?",
                          description: "Its files stay in the Files app but no longer sync. Your other devices and My Drive keep syncing.",
                          confirm: "Stop syncing", danger: false) {
-                await workspace.attempt("\(folder.root.name) no longer syncs to this iPhone.") { try await sync.stopHere(folder) }
+                await workspace.attempt("\(folder.root.name) no longer syncs to this \(ThisDevice.name).") { try await sync.stopHere(folder) }
             }
         case .removeEverywhere(let folder):
             AsyncConfirm(title: "Remove “\(folder.root.name)” from sync?",
@@ -432,7 +432,7 @@ struct SyncFolderSheet: View {
             case .sharing: sharing(folder)
             }
         } else {
-            FittedSheet { SheetScaffold(title: "Folder removed") { Text("This folder no longer syncs to this iPhone.").font(TypeScale.sm) } }
+            FittedSheet { SheetScaffold(title: "Folder removed") { Text("This folder no longer syncs to this \(ThisDevice.name).").font(TypeScale.sm) } }
         }
     }
 
@@ -442,7 +442,7 @@ struct SyncFolderSheet: View {
         return SheetMenu(title: root.name) {
             VStack(alignment: .leading, spacing: 6) {
                 Badge(text: label, tone: SyncLabels.tone(label), icon: SyncLabels.icon(label))
-                DetailsList(rows: [("On this iPhone", SyncFiles.place(root)), ("In harbor0", root.cloudPath ?? "My Drive"),
+                DetailsList(rows: [("On this \(ThisDevice.name)", SyncFiles.place(root)), ("In harbor0", root.cloudPath ?? "My Drive"),
                                    ("Contents", "\(Format.count(folder.files, "file")), \(Format.count(folder.folders, "folder"))"),
                                    ("Last synced", root.lastSyncedAt.map(Format.full) ?? "Not yet")])
             }.padding(.horizontal, 12).padding(.bottom, 10)
@@ -455,7 +455,7 @@ struct SyncFolderSheet: View {
             if root.shareId == nil && !workspace.encrypted { MenuRow(title: "Share with others", icon: .users) { page = .sharing } }
             if root.place.bookmark != nil { MenuRow(title: "Choose a different folder", icon: .folderInput) { then(.change(root.id)) } }
             MenuSeparator()
-            MenuRow(title: "Stop syncing on this iPhone", icon: .x) { then(.stop(folder)) }
+            MenuRow(title: "Stop syncing on this \(ThisDevice.name)", icon: .x) { then(.stop(folder)) }
             if root.shareId == nil { MenuRow(title: "Remove from sync everywhere", tone: .danger) { then(.removeEverywhere(folder)) } }
         }
     }
@@ -469,7 +469,7 @@ struct SyncFolderSheet: View {
             return (try? LocalInfo.of(base.appendingPathComponent(name)))??.kind == .folder
         }.sorted()
         return FittedSheet {
-            SheetScaffold(title: "Excluded folders", description: "Excluded folders stay where they are but don’t sync to or from this iPhone.") {
+            SheetScaffold(title: "Excluded folders", description: "Excluded folders stay where they are but don’t sync to or from this \(ThisDevice.name).") {
                 VStack(alignment: .leading, spacing: 12) {
                     if root.excluded.isEmpty { Text("Nothing is excluded.").font(TypeScale.sm).foregroundStyle(tokens.text2) }
                     ForEach(root.excluded, id: \.self) { path in
@@ -630,12 +630,12 @@ struct SyncSetupSheet: View {
     private var title: String {
         if request.changeLocal != nil { return "Choose a different folder" }
         if let invite = request.invitation { return "Sync “\(invite.name)”" }
-        return "Sync a folder to this iPhone"
+        return "Sync a folder to this \(ThisDevice.name)"
     }
     private var description: String {
         if request.changeLocal != nil { return "Files already in the new folder are kept and compared with the cloud. Nothing is deleted." }
-        if let invite = request.invitation { return "Shared by \(invite.owner.displayName). Choose where its files go on this iPhone." }
-        return "Keep a folder the same on this iPhone, in My Drive and on your other devices."
+        if let invite = request.invitation { return "Shared by \(invite.owner.displayName). Choose where its files go on this \(ThisDevice.name)." }
+        return "Keep a folder the same on this \(ThisDevice.name), in My Drive and on your other devices."
     }
     private var confirmTitle: String {
         if request.changeLocal != nil { return "Use this folder" }
@@ -651,10 +651,10 @@ struct SyncSetupSheet: View {
     /// Start from a folder that is already on this iPhone (desktop “Add folder”).
     private var startLocal: some View {
         VStack(alignment: .leading, spacing: 8) {
-            FieldLabel(text: "Start from a folder on this iPhone")
+            FieldLabel(text: "Start from a folder on this \(ThisDevice.name)")
             Button { startingLocal = true; choosing = true } label: {
                 HStack(alignment: .top, spacing: 12) {
-                    Icon(.smartphone, size: 18).foregroundStyle(tokens.accentText).padding(.top, 1)
+                    Icon(ThisDevice.icon, size: 18).foregroundStyle(tokens.accentText).padding(.top, 1)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Choose a folder in Files…").font(TypeScale.baseMedium).foregroundStyle(tokens.text)
                         Text("Its files upload to a new folder in My Drive with the same name. You can pick a different cloud folder next.")
@@ -667,7 +667,7 @@ struct SyncSetupSheet: View {
             }
             .buttonStyle(PressStyle()).modifier(CardChrome())
             .accessibilityIdentifier("syncFromLocal")
-            Text("Or sync a cloud folder to this iPhone").font(TypeScale.xs).foregroundStyle(tokens.text2).padding(.top, 8)
+            Text("Or sync a cloud folder to this \(ThisDevice.name)").font(TypeScale.xs).foregroundStyle(tokens.text2).padding(.top, 8)
         }
     }
 
@@ -787,14 +787,14 @@ struct SyncSetupSheet: View {
 
     private var location: some View {
         VStack(alignment: .leading, spacing: 10) {
-            FieldLabel(text: "On this iPhone")
+            FieldLabel(text: "On this \(ThisDevice.name)")
             if request.changeLocal == nil {
-                option("app", "In harbor0’s folder", "On My iPhone › harbor0 in the Files app. Recommended.", icon: .smartphone)
+                option("app", "In harbor0’s folder", "On My \(ThisDevice.name) › harbor0 in the Files app. Recommended.", icon: ThisDevice.icon)
             }
             option("picked", picked.map { "“\($0.lastPathComponent)”" } ?? "Choose a folder…",
-                   picked == nil ? "Any folder in the Files app, such as On My iPhone or iCloud Drive." : "Files already there are kept and compared with the cloud.",
+                   picked == nil ? "Any folder in the Files app, such as On My \(ThisDevice.name) or iCloud Drive." : "Files already there are kept and compared with the cloud.",
                    icon: .folderInput) { choosing = true }
-            Text("Every file in this folder is downloaded and kept on this iPhone. Large folders use a lot of space.")
+            Text("Every file in this folder is downloaded and kept on this \(ThisDevice.name). Large folders use a lot of space.")
                 .font(TypeScale.xs).foregroundStyle(tokens.text3).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -834,10 +834,10 @@ struct SyncSetupSheet: View {
                 } else if let invite = request.invitation {
                     if invite.syncState != "ACCEPTED" { try await sync.respond(invite, accept: true) }
                     try await sync.addSync(cloud: .share(id: invite.id), local: choice)
-                    workspace.notify("“\(invite.name)” is syncing to this iPhone.")
+                    workspace.notify("“\(invite.name)” is syncing to this \(ThisDevice.name).")
                 } else if let cloud {
                     try await sync.addSync(cloud: cloud, local: choice)
-                    workspace.notify("“\(cloudName)” is syncing to this iPhone.")
+                    workspace.notify("“\(cloudName)” is syncing to this \(ThisDevice.name).")
                 }
             }
             busy = false
@@ -894,10 +894,10 @@ struct SyncFolderPanel: View {
         }
         .sheet(item: $confirm) { current in
             if case .stop(let folder) = current {
-                AsyncConfirm(title: "Stop syncing \(folder.root.name) on this iPhone?",
+                AsyncConfirm(title: "Stop syncing \(folder.root.name) on this \(ThisDevice.name)?",
                              description: "Its files stay in the Files app but no longer sync. Your other devices and My Drive keep syncing.",
                              confirm: "Stop syncing", danger: false) {
-                    await workspace.attempt("\(folder.root.name) no longer syncs to this iPhone.") { try await sync.stopHere(folder) }
+                    await workspace.attempt("\(folder.root.name) no longer syncs to this \(ThisDevice.name).") { try await sync.stopHere(folder) }
                 }.environment(\.tokens, tokens)
             } else if case .removeEverywhere(let folder) = current {
                 AsyncConfirm(title: "Remove “\(folder.root.name)” from sync?",
@@ -919,13 +919,13 @@ struct SyncFolderPanel: View {
                 HStack(alignment: .top, spacing: 12) {
                     IconTile(icon: .folderSync, size: 40, iconSize: 18, radius: 10)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Not synced on this iPhone").font(TypeScale.baseMedium.weight(.semibold))
-                        Text((devices.isEmpty ? "" : "Synced on \(devices.joined(separator: ", ")). ") + "Choose a folder on this iPhone to keep a copy here too.")
+                        Text("Not synced on this \(ThisDevice.name)").font(TypeScale.baseMedium.weight(.semibold))
+                        Text((devices.isEmpty ? "" : "Synced on \(devices.joined(separator: ", ")). ") + "Choose a folder on this \(ThisDevice.name) to keep a copy here too.")
                             .font(TypeScale.sm).foregroundStyle(tokens.text2).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Button { setup = .init(cloud: .existing(id: folderID, path: name), name: name) } label: {
-                    Icon(.plus, size: 14); Text("Sync to this iPhone")
+                    Icon(.plus, size: 14); Text("Sync to this \(ThisDevice.name)")
                 }.harborButton(.primary, size: .sm).disabled(!sync.ready).accessibilityIdentifier("syncHere")
             }
         }
@@ -946,7 +946,7 @@ struct SyncFolderPanel: View {
                     IconTile(icon: .folderSync, size: 40, iconSize: 18, radius: 10, active: true)
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
-                            Text("Synced on this iPhone").font(TypeScale.baseMedium.weight(.semibold))
+                            Text("Synced on this \(ThisDevice.name)").font(TypeScale.baseMedium.weight(.semibold))
                             Badge(text: label == "Syncing" && fraction != nil ? "Syncing \(percent(fraction!))" : label, tone: SyncLabels.tone(label),
                                   icon: SyncLabels.icon(label), spinning: SyncLabels.icon(label) == .loaderCircle)
                                 .accessibilityIdentifier("syncPanelStatus")
@@ -976,7 +976,7 @@ struct SyncFolderPanel: View {
                         .accessibilityLabel("More actions for \(root.name)").accessibilityIdentifier("syncPanelMenu")
                 }
                 if snapshot.state.paused {
-                    AlertBanner(tone: .warning, text: "Sync and backups are paused on this iPhone.", actionLabel: "Resume") { Task { await sync.pauseAll(false) } }
+                    AlertBanner(tone: .warning, text: "Sync and backups are paused on this \(ThisDevice.name).", actionLabel: "Resume") { Task { await sync.pauseAll(false) } }
                 }
                 if waiting > 0 {
                     Text("\(Format.count(waiting, "file")) still held on another device. They download here once it is online.")
@@ -1029,7 +1029,7 @@ struct BackupFolderPanel: View {
                             Text("Backup").font(TypeScale.baseMedium.weight(.semibold))
                             Badge(text: "Not backing up", tone: .warning, icon: .triangleAlert).accessibilityIdentifier("backupPanelStatus")
                         }
-                        Text("This iPhone · harbor0 no longer knows where “\(root.localPathDisplayName)” is on this iPhone. Choose the folder again to keep backing it up. Files already backed up stay here.")
+                        Text("This \(ThisDevice.name) · harbor0 no longer knows where “\(root.localPathDisplayName)” is on this \(ThisDevice.name). Choose the folder again to keep backing it up. Files already backed up stay here.")
                             .font(TypeScale.sm).foregroundStyle(tokens.text2).fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -1082,7 +1082,7 @@ struct BackupFolderPanel: View {
             if let run, run.total > 0 { return "Saved \(run.done) of \(Format.count(run.total, "file"))" + (fraction.map { " · \(percent($0)) complete" } ?? "") }
             if root.paused || snapshot.state.paused { return "No new versions are saved until you resume." }
             if waiting > 0 { return "\(Format.count(waiting, "file")) waiting. Files are saved about an hour after they last change, or right away with Back up now." }
-            return "Backed up from this iPhone. Files are saved about an hour after they last change."
+            return "Backed up from this \(ThisDevice.name). Files are saved about an hour after they last change."
         }()
         return Card {
             VStack(alignment: .leading, spacing: 12) {
@@ -1094,7 +1094,7 @@ struct BackupFolderPanel: View {
                             Badge(text: label, tone: SyncLabels.tone(label), icon: SyncLabels.icon(label), spinning: SyncLabels.icon(label) == .loaderCircle)
                                 .accessibilityIdentifier("backupPanelStatus")
                         }
-                        Text("This iPhone · \(detail)").font(TypeScale.sm).foregroundStyle(tokens.text2).fixedSize(horizontal: false, vertical: true)
+                        Text("This \(ThisDevice.name) · \(detail)").font(TypeScale.sm).foregroundStyle(tokens.text2).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 if run != nil || active != nil {

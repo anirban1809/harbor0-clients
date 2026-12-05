@@ -403,11 +403,11 @@ struct SyncBackupsCard: View {
         @EnvironmentObject private var backups: BackupsModel
         @Environment(\.tokens) private var tokens
         var body: some View {
-            Card(title: "Photo backup", description: "Back up the photos and videos on this iPhone. To sync or back up folders, use harbor0 on your computer.") {
+            Card(title: "Photo backup", description: "Back up the photos and videos on this \(ThisDevice.name). To sync or back up folders, use harbor0 on your computer.") {
                 VStack(alignment: .leading, spacing: 14) {
                     if let state = photos.state {
                         let paused = state.paused
-                        row(.images, "Photos from this iPhone",
+                        row(.images, "Photos from this \(ThisDevice.name)",
                             !workspace.sync.ready ? (workspace.sync.startError != nil ? "Backup starts when harbor0 can reach the server." : workspace.needsUnlock ? "Locked · unlock to back up." : "Starting…")
                                 : paused ? "New photos wait until you resume." : "New photos are saved when iOS lets harbor0 run.",
                             badge: paused ? ("Paused", .warning) : nil) {
@@ -418,7 +418,7 @@ struct SyncBackupsCard: View {
                     } else {
                         BackUpPhotosButton()
                     }
-                    row(.hardDrive, "All backups", "Folders backed up from your computers, and this iPhone’s photos.") {
+                    row(.hardDrive, "All backups", "Folders backed up from your computers, and this \(ThisDevice.name)’s photos.") {
                         Button("Open") { backups.select(nil); workspace.navigate(.backups) }.harborButton(.outline, size: .sm)
                     }
                 }

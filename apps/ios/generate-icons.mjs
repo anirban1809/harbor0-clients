@@ -14,7 +14,7 @@ const icons = [
   'refresh-cw', 'rotate-ccw', 'search', 'send', 'settings', 'share-2', 'shield-check', 'smartphone', 'star', 'sun',
   'trash', 'triangle-alert', 'users', 'wifi-off', 'x',
   'link-2', 'key-round', 'copy', 'file-archive', 'image', 'images', 'file-up', 'user-plus', 'lock-open', 'external-link',
-  'globe', 'video', 'calendar', 'mail', 'folder-sync', 'file-down', 'wifi', 'film', 'unplug',
+  'globe', 'video', 'calendar', 'mail', 'folder-sync', 'file-down', 'wifi', 'film', 'unplug', 'flag', 'ban', 'life-buoy', 'sliders-horizontal', 'tablet',
 ];
 const n = (value) => Number(value ?? 0);
 const shapes = {

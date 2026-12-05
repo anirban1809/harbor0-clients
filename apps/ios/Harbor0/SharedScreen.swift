@@ -27,6 +27,7 @@ struct SharedScreen: View {
     @State private var sharesFailed = false
     @State private var busy = false
     @State private var confirmation: Confirmation?
+    @State private var reporting: ReportTarget?
 
     var body: some View {
         PageScroll {
@@ -59,6 +60,9 @@ struct SharedScreen: View {
         }
         .sheet(item: $confirmation) { confirm in
             ConfirmFlow(confirm: confirm, busy: $busy) { await load(silent: true) }.environment(\.tokens, tokens)
+        }
+        .sheet(item: $reporting) { target in
+            ReportSheet(target: target) { await load(silent: true) }.environment(\.tokens, tokens)
         }
     }
 
@@ -110,6 +114,10 @@ struct SharedScreen: View {
                                                                                                 body: ["operationId": UUID().uuidString])
                                     }
                                 }.harborButton(.outline, size: .sm)
+                            } else {
+                                Button("Report") {
+                                    reporting = ReportTarget(type: "SHARE", id: share.id, name: "the owner", userId: share.ownerUserId)
+                                }.harborButton(.ghost, size: .sm).accessibilityIdentifier("reportShare")
                             }
                         }
                         .padding(.vertical, 12)
@@ -157,6 +165,18 @@ struct SharedScreen: View {
     }
 
     private func act(_ transfer: Transfer, _ action: String) {
+        let sender = transfer.sender?.displayName ?? "the sender"
+        if action == "report" {
+            reporting = ReportTarget(type: "TRANSFER", id: transfer.id, name: sender, userId: transfer.senderUserId)
+            return
+        }
+        if action == "block", let id = transfer.senderUserId {
+            confirmation = Confirmation(
+                title: "Block \(sender)?", description: blockDescription(sender), label: "Block", done: "\(sender) is blocked.") {
+                    let _: EmptyResponse = try await workspace.api.request("/v1/blocked-users/\(id)", method: "PUT")
+                }
+            return
+        }
         if action == "decline" || action == "cancel" {
             // Declining or cancelling cannot be undone, so ask first.
             confirmation = Confirmation(
@@ -291,6 +311,15 @@ struct TransferCard: View {
                 }
             }
             actions
+            if received && transfer.senderUserId != nil {
+                // Reporting and blocking, for content people didn't ask for (App Review 1.2).
+                HStack(spacing: 4) {
+                    Button { act("report") } label: { Icon(.flag, size: 15); Text("Report") }
+                        .harborButton(.ghost, size: .sm).disabled(busy).accessibilityIdentifier("reportTransfer")
+                    Button { act("block") } label: { Icon(.ban, size: 15); Text("Block sender") }
+                        .harborButton(.ghost, size: .sm).disabled(busy).accessibilityIdentifier("blockSender")
+                }
+            }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -333,5 +362,97 @@ struct TransferCard: View {
             cursor = page.nextCursor
         } catch { moreError = error.localizedDescription }
         loadingMore = false
+    }
+}
+
+func blockDescription(_ name: String) -> String {
+    "\(name) won’t be able to send you files or share anything with you. Transfers from them that are waiting for you are declined, and what they shared with you is removed. You can unblock them in Settings."
+}
+
+/// A transfer or share being reported, and who sent it.
+struct ReportTarget: Identifiable {
+    let type: String
+    let id: String
+    let name: String
+    let userId: String?
+}
+
+/// Report what someone sent to harbor0 support, and block them as well (on by default).
+private struct ReportSheet: View {
+    let target: ReportTarget
+    let reload: () async -> Void
+    @EnvironmentObject private var workspace: Workspace
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.tokens) private var tokens
+    @State private var reason: String?
+    @State private var details = ""
+    @State private var block = true
+    @State private var busy = false
+    @State private var error: String?
+    /// CONTENT_REPORT_REASONS in packages/contracts.
+    private static let reasons = [("SPAM", "Spam or files I didn’t want"), ("ABUSE", "Harassment or abuse"),
+                                  ("ILLEGAL", "Illegal or harmful content"), ("OTHER", "Something else")]
+    private struct Result: Decodable { let blocked: Bool }
+    var body: some View {
+        FittedSheet {
+            SheetScaffold(title: target.type == "TRANSFER" ? "Report this transfer" : "Report this shared item",
+                          description: "harbor0 support looks into every report and may email you about it. \(target.name.prefix(1).uppercased() + target.name.dropFirst()) isn’t told who reported them.") {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let error { AlertBanner(tone: .danger, text: error) }
+                    VStack(spacing: 8) { ForEach(Self.reasons, id: \.0) { choice($0.0, $0.1) } }
+                    Field(label: "Details (optional)") {
+                        TextInput(placeholder: "What happened?", text: $details, autocapitalize: true, identifier: "reportDetails")
+                    }
+                    Toggle(isOn: $block) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Block \(target.name)").font(TypeScale.baseMedium)
+                            Text("They can’t send you files or share with you, and what they sent you is removed.").font(TypeScale.xs).foregroundStyle(tokens.text2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }.tint(tokens.primary).accessibilityIdentifier("reportBlock")
+                    SheetActions {
+                        Button(busy ? "Sending…" : "Send report") { send() }.harborButton(.primary, size: .lg, block: true)
+                            .disabled(reason == nil || busy).accessibilityIdentifier("sendReport")
+                        Button("Cancel") { dismiss() }.harborButton(.outline, size: .lg, block: true).disabled(busy)
+                    }
+                }
+            }
+        }
+        .interactiveDismissDisabled(busy)
+    }
+    private func choice(_ value: String, _ title: String) -> some View {
+        let on = reason == value
+        return Button { reason = value } label: {
+            HStack(spacing: 12) {
+                Text(title).font(TypeScale.baseMedium).foregroundStyle(tokens.text)
+                Spacer(minLength: 0)
+                if on { Icon(.check, size: 16).foregroundStyle(tokens.accentText) }
+            }
+            .padding(12)
+            .background(on ? tokens.accentSoft.opacity(0.5) : .clear, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(on ? tokens.primary : tokens.line, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? [.isSelected] : [])
+        .accessibilityIdentifier("reportReason-" + value)
+    }
+    private func send() {
+        guard let reason, !busy else { return }
+        busy = true
+        error = nil
+        Task {
+            do {
+                var body: [String: Any] = ["targetType": target.type, "targetId": target.id, "reason": reason, "block": block && target.userId != nil]
+                let text = details.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty { body["details"] = text }
+                let result: Result = try await workspace.api.request("/v1/reports", method: "POST", body: body)
+                dismiss()
+                workspace.notify(result.blocked ? "Report sent, and \(target.name) is blocked." : "Report sent. Thank you.")
+                await reload()
+                workspace.changed()
+            } catch { self.error = error.localizedDescription }
+            busy = false
+        }
     }
 }

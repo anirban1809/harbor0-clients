@@ -93,7 +93,7 @@ struct DriveScreen: View {
                 content
             }
         }
-        .refreshable { await model.load(workspace: workspace, silent: true) }
+        .refreshable { await model.load(workspace: workspace, silent: true, force: true) }
         .onReceive(workspace.photos.objectWillChange.throttle(for: .milliseconds(500), scheduler: RunLoop.main, latest: true)) { _ in
             if model.place == .backups { photoTick &+= 1 }
         }
@@ -370,20 +370,20 @@ struct DriveScreen: View {
         if model.place != nil, !model.inFolder, let state = workspace.photos.state, state.remoteId == item.id {
             if let progress = workspace.photos.progress {
                 let fraction = (Double(progress.done) + workspace.photos.fileFraction) / Double(max(1, progress.total))
-                return "This iPhone · Backing up \(Int((fraction * 100).rounded(.down)))%"
+                return "This \(ThisDevice.name) · Backing up \(Int((fraction * 100).rounded(.down)))%"
             }
-            return "This iPhone · " + (state.paused ? "Paused" : workspace.photos.waitingForWiFi ? "Waiting for Wi-Fi" : "Backed up")
+            return "This \(ThisDevice.name) · " + (state.paused ? "Paused" : workspace.photos.waitingForWiFi ? "Waiting for Wi-Fi" : "Backed up")
         }
         if model.place != nil, !model.inFolder, let folder = sync.snapshot.folders.first(where: { $0.root.remoteId == item.id }) {
             let label = SyncLabels.folder(folder, sync.snapshot)
             let active = sync.snapshot.state.active.flatMap { $0.rootId == folder.id && $0.total > 0 ? Double($0.loaded) / Double($0.total) : nil }
             let run = sync.snapshot.state.backupRuns[folder.id]
             let fraction = run.map { (Double($0.done) + (active ?? 0)) / Double(max(1, $0.total)) } ?? active
-            return "This iPhone · " + label + (fraction.map { " \(Int(($0 * 100).rounded(.down)))%" } ?? "")
+            return "This \(ThisDevice.name) · " + label + (fraction.map { " \(Int(($0 * 100).rounded(.down)))%" } ?? "")
         }
         // Folders inside a place show their storage where files show their size.
         if item.isFolder && model.showsUsage, let total = model.usage([item.id], workspace: workspace) {
-            return total.short + " · " + Format.date(item.deletedAt ?? item.updatedAt)
+            return total.short + " · " + Format.date(item.deletedAt ?? item.modifiedTime)
         }
         switch model.cloudState(item, workspace: workspace) {
         case "RELEASED" where !item.isFolder: return "On your computer · Request a copy"
@@ -460,7 +460,7 @@ struct DriveScreen: View {
             sheet = .zip(item); return
         }
         if let state = model.cloudState(item, workspace: workspace), state != "AVAILABLE" {
-            workspace.notify("This file is stored on your linked devices. Sync its folder to this iPhone, or request a copy, to open it here.", status: .info)
+            workspace.notify("This file is stored on your linked devices. Sync its folder to this \(ThisDevice.name), or request a copy, to open it here.", status: .info)
             return
         }
         transfers.open(item)

@@ -277,8 +277,8 @@ struct DetailsSheet: View {
                         ("Type", Format.kind(item)),
                         ("Size", item.isFolder ? "—" : Format.size(item.sizeBytes)),
                         ("Location", location),
-                        ("Created", Format.full(item.createdAt)),
-                        ("Modified", Format.full(item.updatedAt)),
+                        ("Created", Format.full(item.createdTime)),
+                        ("Modified", Format.full(item.modifiedTime)),
                         ("Owner", item.ownerUserId == nil || item.ownerUserId == workspace.account?.user.id ? "You" : "Shared with you"),
                         ("Sharing", sharing),
                     ])

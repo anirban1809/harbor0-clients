@@ -83,6 +83,17 @@ final class PhotoPathsTests: XCTestCase {
         XCTAssertEqual(PhotoPaths.layout([("A/1", "Camera", "IMG_1.HEIC", 1, false), ("B/1", "Camera", "IMG_1.HEIC", 2, false)]).map(\.path),
                        ["Camera/IMG_1.HEIC", "Camera/IMG_1 (2).HEIC"])
     }
+    func testSavedPhotosKeepTheirPathWhenASameNamedPhotoArrives() {
+        // "Z/1" was saved as IMG_1.HEIC; a copy "A/1" with the same name sorts before it but mustn't take its path.
+        let entries = PhotoPaths.layout([("Z/1", "Camera", "IMG_1.HEIC", 1, false), ("A/1", "Camera", "IMG_1.HEIC", 2, false)],
+                                        keep: ["Z/1": "Camera/IMG_1.HEIC"])
+        let paths = Dictionary(uniqueKeysWithValues: entries.map { ($0.asset, $0.path) })
+        XCTAssertEqual(paths["Z/1"], "Camera/IMG_1.HEIC")
+        XCTAssertEqual(paths["A/1"], "Camera/IMG_1 (2).HEIC")
+        // A saved path that no longer fits (the photo was renamed or moved album) is laid out afresh.
+        let moved = PhotoPaths.layout([("Z/1", "Trips", "IMG_1.HEIC", 1, false)], keep: ["Z/1": "Camera/IMG_1.HEIC"])
+        XCTAssertEqual(moved.map(\.path), ["Trips/IMG_1.HEIC"])
+    }
     func testReusesThisPhonesNewestRunningPhotoBackup() {
         func root(_ id: String, _ name: String = "Photos", device: String = "phone", state: String = "ACTIVE", created: String) -> BackupRoot {
             BackupRoot(id: id, deviceName: nil, deviceId: device, createdAt: created, localPathDisplayName: name, remoteRootDriveItemId: "r-" + id, state: state, updatedAt: created)

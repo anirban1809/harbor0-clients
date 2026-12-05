@@ -43,6 +43,7 @@ struct Shell: View {
             .onChange(of: workspace.section) { _, _ in drive.selected = []; trash.selected = [] }
             .task {
                 transfers.notify = { [weak workspace] message in workspace?.notify(message) }
+                transfers.savedToPhotos = { [weak workspace] copies in workspace?.photos.recordCopies(copies) }
                 async let theme: Void = workspace.refreshAccount()
                 async let catalog: Void = workspace.catalog.load(workspace.api)
                 _ = await (theme, catalog)
@@ -157,8 +158,24 @@ struct Shell: View {
                 ToastView(text: toast).transition(.move(edge: .bottom).combined(with: .opacity))
                     .onTapGesture { workspace.toast = nil }
             }
+            if let zip = transfers.zip {
+                DownloadPill(title: (zip.phase == .downloading ? "Downloading " : "Preparing ") + zip.name + ".zip",
+                             detail: zip.files > 0 || zip.bytes > 0
+                                ? "\(Format.count(zip.files, "file")) · \(UploadActivity.bytes(zip.bytes)) \(zip.phase == .downloading ? "downloaded" : "prepared")"
+                                : zip.message,
+                             progress: zip.percent.map { Double($0) / 100 }) { transfers.cancelZip() }
+                    .frame(maxWidth: 420).padding(.horizontal, 12)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if let label = transfers.downloadLabel {
+                DownloadPill(title: label, progress: transfers.downloadProgress) { transfers.cancelDownload() }
+                    .frame(maxWidth: 420).padding(.horizontal, 12)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             if !transfers.uploads.isEmpty { UploadTray().padding(.horizontal, 12) }
         }
+        .animation(.easeOut(duration: 0.2), value: transfers.downloadLabel == nil)
+        .animation(.easeOut(duration: 0.2), value: transfers.zip == nil)
         .padding(.bottom, 12 + (workspace.section == .drive && drive.canWriteHere(workspace) && drive.selected.isEmpty ? 72 : (drive.selected.isEmpty || workspace.section != .drive ? 0 : 76)))
         .animation(.easeOut(duration: 0.2), value: workspace.toast)
     }
@@ -191,7 +208,7 @@ struct PageTitle: View {
     }
 }
 
-/// Offline, error and transfer status above every page (.page-alerts, zip status card).
+/// Offline and error banners above every page (.page-alerts). Downloads and ZIPs show in the floating bar instead.
 struct PageAlerts: View {
     @EnvironmentObject private var workspace: Workspace
     @EnvironmentObject private var transfers: TransferCenter
@@ -206,47 +223,41 @@ struct PageAlerts: View {
         if let error = transfers.error {
             AlertBanner(tone: .danger, text: error, dismiss: { transfers.error = nil })
         }
-        if let zip = transfers.zip {
-            StatusCard(title: (zip.phase == .downloading ? "Downloading " : "Preparing ") + zip.name + ".zip",
-                       message: zip.message,
-                       detail: "\(Format.count(zip.files, "file")) completed · \(UploadActivity.bytes(zip.bytes)) \(zip.phase == .downloading ? "downloaded" : "prepared")",
-                       file: zip.currentFile, progress: zip.percent.map { Double($0) / 100 }) { transfers.cancelZip() }
-        }
-        if let label = transfers.downloadLabel {
-            StatusCard(title: label, message: "Keep harbor0 open until the download finishes.", detail: nil, file: nil, progress: nil) {
-                transfers.cancelDownload()
-            }
-        }
     }
 }
 
-struct StatusCard: View {
+/// A download or ZIP being prepared, floating above the tab bar: name, percent, an optional detail line and a cancel button.
+struct DownloadPill: View {
     let title: String
-    let message: String
-    let detail: String?
-    let file: String?
+    var detail: String? = nil
     let progress: Double?
     let cancel: () -> Void
     @Environment(\.tokens) private var tokens
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Spinner(size: 18).foregroundStyle(tokens.primary)
-                Text(title).font(TypeScale.smMedium.weight(.semibold)).lineLimit(1)
-                Spacer()
-                Button("Cancel", action: cancel).harborButton(.ghost, size: .sm).accessibilityIdentifier("cancelTransfer")
+            HStack(spacing: 10) {
+                Spinner(size: 16).foregroundStyle(tokens.primary)
+                Text(title).font(TypeScale.smMedium).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                if let progress {
+                    Text("\(Int((progress * 100).rounded(.down)))%").font(TypeScale.sm.monospacedDigit()).foregroundStyle(tokens.text2)
+                }
+                Button(action: cancel) { Icon(.x, size: 16).frame(width: 28, height: 28).contentShape(Rectangle()) }
+                    .buttonStyle(PressStyle()).foregroundStyle(tokens.text2)
+                    .accessibilityLabel("Cancel").accessibilityIdentifier("cancelTransfer")
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(message)
-                if let detail { Text(detail) }
-            }.font(TypeScale.xs).foregroundStyle(tokens.text2)
-            if let file { Text(file).font(TypeScale.xs).foregroundStyle(tokens.text3).lineLimit(1).truncationMode(.middle) }
-            ProgressBar(value: progress)
+            if let detail {
+                Text(detail).font(TypeScale.xs).foregroundStyle(tokens.text2).lineLimit(1).truncationMode(.middle)
+                    .padding(.top, -4)
+            }
+            ProgressBar(value: progress, height: 4)
         }
-        .padding(14)
-        .modifier(CardChrome())
+        .padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 10)
+        .background(tokens.background, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(tokens.line, lineWidth: 1))
+        .shadow(color: tokens.shadow, radius: 16, y: 8)
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("statusCard")
+        .accessibilityIdentifier("downloadPill")
     }
 }
 

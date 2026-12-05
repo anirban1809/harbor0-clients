@@ -12,6 +12,8 @@
 	<false/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>harbor0 saves the photos and videos you download to your library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>harbor0 backs up the photos and videos you choose, and puts back the ones you restore.</string>
 	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>

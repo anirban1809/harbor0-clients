@@ -17,6 +17,7 @@ struct PhotoItem: Decodable, Identifiable, Equatable {
     let createdAt: String
     let updatedAt: String
     var modifiedAt: String? = nil
+    var fileCreatedAt: String? = nil
     var backupRootId: String? = nil
     var syncFolderId: String? = nil
     var encrypted: Bool? = nil
@@ -27,7 +28,7 @@ struct PhotoItem: Decodable, Identifiable, Equatable {
     var item: DriveItem {
         DriveItem(id: id, parentId: parentId, type: type, name: name, mimeType: mimeType, sizeBytes: sizeBytes, updatedAt: updatedAt,
                   backupRootId: backupRootId, cloudState: nil, revision: revision, createdAt: createdAt, currentVersionId: currentVersionId,
-                  encrypted: encrypted)
+                  modifiedAt: modifiedAt, fileCreatedAt: fileCreatedAt, encrypted: encrypted)
     }
 }
 
@@ -427,12 +428,21 @@ private struct PhotoSection: Identifiable { let id: String; let name: String; va
 struct PhotosScreen: View {
     enum Filter: String { case all, photo, video }
     enum Grouping: String { case date, device }
+    /// The library on this iPhone, or what is stored in harbor0.
+    enum Source: String { case device, cloud }
     @EnvironmentObject private var workspace: Workspace
     @EnvironmentObject private var catalog: WorkspaceCatalog
     @EnvironmentObject private var transfers: TransferCenter
+    @EnvironmentObject private var vault: E2eeVault
     @Environment(\.tokens) private var tokens
+    @StateObject private var library = DeviceLibrary()
+    @State private var selecting = false
+    /// Picked photos: drive item ids on Cloud, library asset ids on This iPhone.
+    @State private var picked: Set<String> = []
+    @State private var linking: LinkTargets?
     @AppStorage("harbor0.photos.view") private var grid = true
     @AppStorage("harbor0.photos.grouping") private var grouping = Grouping.date.rawValue
+    @AppStorage("harbor0.photos.source") private var source = Source.cloud.rawValue
     @State private var filter = Filter.all
     @State private var items: [PhotoItem] = []
     @State private var cursor: String?
@@ -461,17 +471,15 @@ struct PhotosScreen: View {
         PageScroll {
             VStack(alignment: .leading, spacing: 14) {
                 PageTitle(text: "Photos")
-                Text(loading && items.isEmpty ? "Finding photos and videos…"
-                     : "\(Format.count(everything.filter { kind($0) == .photo }.count, "photo")) and \(Format.count(everything.filter { kind($0) == .video }.count, "video"))\(more ? " so far" : "")")
-                    .font(TypeScale.sm).foregroundStyle(tokens.text2)
-                HStack(spacing: 8) {
-                    Segmented(options: [SegmentOption(value: Filter.all, label: "All"), SegmentOption(value: .photo, label: "Photos"), SegmentOption(value: .video, label: "Videos")],
-                              selection: $filter, identifier: "photos-filter")
-                    Spacer(minLength: 0)
-                    ViewSwitch(grid: $grid)
-                }
-                Segmented(options: [SegmentOption(value: Grouping.date.rawValue, label: "By date"), SegmentOption(value: Grouping.device.rawValue, label: "By device")],
-                          selection: $grouping, identifier: "photos-grouping")
+                Segmented(options: [SegmentOption(value: Source.device.rawValue, label: "This \(ThisDevice.name)", icon: ThisDevice.icon),
+                                    SegmentOption(value: Source.cloud.rawValue, label: "Cloud", icon: .cloud)],
+                          selection: $source, fill: true, identifier: "photos-source")
+                if source == Source.device.rawValue {
+                    DevicePhotos(library: library, filter: filter, grid: grid, selecting: $selecting, picked: $picked) { options(device: true) }
+                } else {
+                PhotoSelectBar(summary: loading && items.isEmpty ? "Finding photos and videos…"
+                               : "\(Format.count(everything.filter { kind($0) == .photo }.count, "photo")) and \(Format.count(everything.filter { kind($0) == .video }.count, "video"))\(more ? " so far" : "")",
+                               selecting: $selecting, picked: $picked, shown: shown.map(\.id)) { options(device: false) }
                 if loading && items.isEmpty {
                     SkeletonRows(count: 4)
                 } else if let error, items.isEmpty {
@@ -498,7 +506,21 @@ struct PhotosScreen: View {
                         HStack(spacing: 6) { Spinner(size: 14); Text("Looking for more photos and videos…") }.font(TypeScale.sm).foregroundStyle(tokens.text2)
                     }
                 }
+                }
+                // Room for the dock, so the last row can scroll above it.
+                if selecting { Color.clear.frame(height: 72) }
             }
+        }
+        .overlay(alignment: .bottom) {
+            if selecting {
+                dock.frame(maxWidth: 420).padding(.horizontal, 10).padding(.bottom, 10)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: selecting)
+        .onChange(of: source) { _, _ in selecting = false; picked = [] }
+        .sheet(item: $linking) { targets in
+            PublicLinksSheet(targets: targets).environment(\.tokens, tokens).environmentObject(workspace).environmentObject(vault)
         }
         // Its own task: the refresh's would be cancelled as the page redraws while loading.
         .refreshable { await Task { await load(reset: true) }.value }
@@ -510,14 +532,49 @@ struct PhotosScreen: View {
         }
     }
 
+    /// What is shown and how, in one menu: kind, grouping (Cloud) and grid or list. A narrowed view names itself on
+    /// the button, so it is never hidden that some photos are left out.
+    private func options(device: Bool) -> some View {
+        Menu {
+            Picker("Show", selection: $filter) {
+                Label("Photos and videos", systemImage: "photo.on.rectangle").tag(Filter.all)
+                Label("Photos only", systemImage: "photo").tag(Filter.photo)
+                Label("Videos only", systemImage: "video").tag(Filter.video)
+            }.pickerStyle(.inline)
+            if !device {
+                Picker("Group", selection: $grouping) {
+                    Label("By date", systemImage: "calendar").tag(Grouping.date.rawValue)
+                    Label("By device", systemImage: "iphone").tag(Grouping.device.rawValue)
+                }.pickerStyle(.inline)
+            }
+            Picker("View", selection: $grid) {
+                Label("Grid", systemImage: "square.grid.3x3").tag(true)
+                Label("List", systemImage: "list.bullet").tag(false)
+            }.pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 6) {
+                Icon(.slidersHorizontal, size: 15)
+                if filter != .all { Text(filter == .photo ? "Photos" : "Videos").font(TypeScale.sm) }
+            }
+            .foregroundStyle(filter != .all ? tokens.primary : tokens.text2)
+            .padding(.horizontal, filter != .all ? 10 : 0)
+            .frame(minWidth: 32, minHeight: 32)
+            .background(filter != .all ? tokens.accentSoft : tokens.fill2, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .accessibilityLabel("View options")
+        .accessibilityIdentifier("photosOptions")
+    }
+
     /// In order, the last rows of the last section load the next page as they scroll into view (`nearEnd`).
     private func loadNear(_ index: Int, of count: Int, _ nearEnd: Bool) {
         if nearEnd && index >= count - 12 && !loading { Task { await load() } }
     }
     private func gridView(_ list: [PhotoItem], nearEnd: Bool) -> some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 3), spacing: 3) {
+        LazyVGrid(columns: photoGridColumns, spacing: 3) {
             ForEach(Array(list.enumerated()), id: \.element.id) { index, item in
-                PhotoTile(item: item, kind: kind(item) ?? .photo, thumbnails: thumbnails) { transfers.open(item.item) }
+                PhotoTile(item: item, kind: kind(item) ?? .photo, thumbnails: thumbnails,
+                          selection: selecting ? picked.contains(item.id) : nil) { tap(item) }
                     .onAppear { loadNear(index, of: list.count, nearEnd) }
             }
         }
@@ -525,10 +582,92 @@ struct PhotosScreen: View {
     private func listView(_ list: [PhotoItem], nearEnd: Bool) -> some View {
         LazyVStack(spacing: 0) {
             ForEach(Array(list.enumerated()), id: \.element.id) { index, item in
-                FileRowView(item: item.item, detail: [Format.size(item.sizeBytes), Format.date(item.takenAt), place(item)].joined(separator: " · "),
-                            showsActions: false, showsCheckbox: false, open: { transfers.open(item.item) })
+                FileRowView(item: item.item, selected: picked.contains(item.id), selecting: selecting,
+                            detail: [Format.size(item.sizeBytes), Format.date(item.takenAt), place(item)].joined(separator: " · "),
+                            showsActions: false, showsCheckbox: selecting,
+                            toggle: { tap(item) }, open: { tap(item) })
                     .onAppear { loadNear(index, of: list.count, nearEnd) }
             }
+        }
+    }
+
+    private func tap(_ item: PhotoItem) {
+        guard selecting else { transfers.open(item.item); return }
+        if picked.contains(item.id) { picked.remove(item.id) } else { picked.insert(item.id) }
+    }
+
+    // MARK: Picked photos
+
+    private var cloudPicked: [PhotoItem] { all.filter { picked.contains($0.id) } }
+    private var devicePicked: [DeviceAsset] { library.all.filter { picked.contains($0.id) } }
+    private var links: Bool { workspace.flag("public-links") }
+
+    private var dock: some View {
+        let none = picked.isEmpty || transfers.downloading
+        return HStack(spacing: 0) {
+            dockButton("Share", .share2) { share() }
+        }
+        .disabled(none)
+        .opacity(none ? 0.55 : 1)
+        .padding(6)
+        .background(tokens.background, in: RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(tokens.line, lineWidth: 1))
+        .shadow(color: tokens.shadow, radius: 16, y: 8)
+        .accessibilityIdentifier("photosDock")
+    }
+    private func dockButton(_ label: String, _ icon: Lucide, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Icon(icon, size: 20)
+                Text(label).font(TypeScale.tab).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity).frame(height: 52).contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle()).foregroundStyle(tokens.text2)
+        .accessibilityLabel(label).accessibilityIdentifier("photos-dock-" + label)
+    }
+    private func done() { selecting = false; picked = [] }
+    /// Saves the picked photos and videos into this iPhone's Photos library.
+    private func download() {
+        let items = cloudPicked.map(\.item)
+        guard !items.isEmpty else { return }
+        transfers.saveToPhotos(items)
+        done()
+    }
+    /// Offers the picked photos to other apps: downloaded from harbor0, or copied out of the library.
+    private func share() {
+        if source == Source.device.rawValue {
+            let assets = devicePicked.map(\.asset)
+            guard !assets.isEmpty else { return }
+            transfers.share(label: "Preparing to share…") { update in try await DeviceExport.files(assets, progress: update) }
+        } else {
+            let items = cloudPicked.map(\.item)
+            guard !items.isEmpty else { return }
+            transfers.save(items)
+        }
+        done()
+    }
+    /// One public link per picked photo. On This iPhone, only for the ones the backup has saved.
+    private func link() {
+        if source == Source.device.rawValue {
+            var saved: [String: LinkTargets.Target] = [:]
+            for (path, entry) in workspace.photos.state?.saved ?? [:] {
+                saved[entry.asset] = .init(id: entry.itemId, name: (path as NSString).lastPathComponent)
+            }
+            // Downloaded from harbor0: linked to the file they came from.
+            for (asset, copy) in workspace.photos.copies where saved[asset] == nil { saved[asset] = .init(id: copy.itemId, name: copy.name) }
+            let picks = devicePicked
+            let targets = picks.compactMap { saved[$0.id] }
+            guard !targets.isEmpty else {
+                workspace.notify(picks.count == 1 ? "This photo isn’t backed up yet. Public links are made for backed-up photos."
+                                 : "None of these are backed up yet. Public links are made for backed-up photos.", status: .info)
+                return
+            }
+            linking = LinkTargets(items: targets, skipped: picks.count - targets.count)
+        } else {
+            let items = cloudPicked
+            guard !items.isEmpty else { return }
+            linking = LinkTargets(items: items.map { .init(id: $0.id, name: $0.name) })
         }
     }
 
@@ -607,6 +746,8 @@ private struct PhotoTile: View {
     let item: PhotoItem
     let kind: MediaKind
     let thumbnails: PhotoThumbnails?
+    /// Whether it is picked, while picking.
+    var selection: Bool? = nil
     let open: () -> Void
     @Environment(\.tokens) private var tokens
     @State private var image: UIImage?
@@ -621,15 +762,71 @@ private struct PhotoTile: View {
                     if kind == .video { Icon(.play, size: 12, filled: true).foregroundStyle(.white).padding(6).shadow(radius: 2) }
                 }
                 .background(tokens.fill2)
+                .modifier(PickedMark(selection: selection))
                 .clipped()
         }
         .buttonStyle(.plain)
         .accessibilityLabel(item.name)
+        .accessibilityAddTraits(selection == true ? .isSelected : [])
         .accessibilityIdentifier("photo-" + item.name)
         .task(id: item.id) {
             guard let thumbnails else { return }
             if let cached = thumbnails.cached(item) { image = cached; return }
             image = await thumbnails.thumbnail(item, side: 130)
         }
+    }
+}
+
+/// The line above the photos: what is there, with Select; while picking, how many are picked, Select all and Done.
+struct PhotoSelectBar<Options: View>: View {
+    let summary: String
+    @Binding var selecting: Bool
+    @Binding var picked: Set<String>
+    /// The ids shown under the current filter, for Select all.
+    let shown: [String]
+    /// The view options button, shown when not picking.
+    @ViewBuilder var options: Options
+    @Environment(\.tokens) private var tokens
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(!selecting ? summary : picked.isEmpty ? "Select photos and videos" : "\(picked.count) selected")
+                .font(selecting ? TypeScale.baseMedium : TypeScale.sm).foregroundStyle(selecting ? tokens.text : tokens.text2)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+            if selecting {
+                let all = !shown.isEmpty && picked.isSuperset(of: shown)
+                Button(all ? "Deselect all" : "Select all") { picked = all ? [] : picked.union(shown) }
+                    .harborButton(.link).font(TypeScale.sm).accessibilityIdentifier("photosSelectAll")
+                Button("Done") { selecting = false; picked = [] }
+                    .harborButton(.link).font(TypeScale.sm.weight(.semibold)).accessibilityIdentifier("photosSelectDone")
+            } else {
+                options
+                if !shown.isEmpty {
+                    Button("Select") { selecting = true }.harborButton(.link).font(TypeScale.sm).accessibilityIdentifier("photosSelect")
+                }
+            }
+        }
+        .frame(minHeight: 24)
+    }
+}
+
+/// While picking: a ring on each tile, filled with a tick once picked, and the picked ones dimmed a little.
+struct PickedMark: ViewModifier {
+    let selection: Bool?
+    @Environment(\.tokens) private var tokens
+    func body(content: Content) -> some View {
+        content
+            .overlay { if selection == true { Color.white.opacity(0.22) } }
+            .overlay(alignment: .bottomTrailing) {
+                if let selection {
+                    Circle().fill(selection ? tokens.primary : Color.black.opacity(0.18))
+                        .overlay(Circle().strokeBorder(.white, lineWidth: 1.5))
+                        .overlay { if selection { Icon(.check, size: 11, weight: 3).foregroundStyle(tokens.onPrimary) } }
+                        .frame(width: 22, height: 22)
+                        .shadow(color: .black.opacity(0.3), radius: 2)
+                        .padding(6)
+                        .accessibilityHidden(true)
+                }
+            }
     }
 }
