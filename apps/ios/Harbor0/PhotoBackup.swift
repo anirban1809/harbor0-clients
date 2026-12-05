@@ -290,10 +290,29 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
     }
     func update(_ change: (inout PhotoBackupState) -> Void) {
         guard var next = state else { return }
+        let was = next.paused
         change(&next)
         state = next
         persist()
+        if next.paused && !was {
+            // Pausing stops the run under way; photos part-way up keep their uploads and carry on when resumed.
+            task?.cancel(); task = nil
+            return
+        }
         schedule(after: 1)
+    }
+    /// What a run changed, written over the current state. Only the run's own fields: settings changed while it ran
+    /// (Pause, mobile data, videos, albums) stay as the user set them. A run used to write back the copy it started
+    /// with, so a Pause pressed during a run was undone by the next photo saved.
+    private func commit(_ run: PhotoBackupState) {
+        guard var latest = state, latest.backupId == run.backupId else { return }
+        latest.saved = run.saved
+        latest.folders = run.folders
+        latest.lastRunAt = run.lastRunAt
+        latest.lastError = run.lastError
+        latest.seedPending = run.seedPending
+        latest.restored = run.restored
+        state = latest
     }
     /// Stops backing up photos; the backup and its files stay in harbor0.
     func disconnect(remove: Bool) async throws {
@@ -309,13 +328,19 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
     func schedule(after seconds: Double, manual: Bool = false) {
         guard state != nil, task == nil || manual else { return }
         task?.cancel()
+        let id = UUID()
+        taskId = id
         task = Task { [weak self] in
             if seconds > 0 { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
+            // A run just stopped (paused, say) winds down first, so a resume right after it isn't turned away.
+            while self?.running == true && !Task.isCancelled { try? await Task.sleep(nanoseconds: 300_000_000) }
             guard let self, !Task.isCancelled else { return }
             await self.run(manual: manual)
-            self.task = nil
+            // Only this pass's own: a newer one may have replaced it meanwhile.
+            if self.taskId == id { self.task = nil }
         }
     }
+    private var taskId = UUID()
 
     /// Every asset in the library as a backup path, in its first user album, else “Camera”.
     nonisolated static func scan(includeVideos: Bool, excluded: Set<String>) -> (entries: [PhotoEntry], albums: [String]) {
@@ -411,12 +436,12 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
                     }
                     // Recorded before acknowledging, so a retry after a dropped connection doesn't add the photo twice.
                     current.restored = (current.restored ?? [:]).merging([request.id: outcome!]) { $1 }
-                    state = current; persist()
+                    commit(current); persist()
                 }
                 let _: EmptyResponse = try await api.request("\(url)/restores/\(request.id)/complete", method: "POST",
                                                              body: outcome!.isEmpty ? [:] : ["error": outcome!])
                 current.restored?[request.id] = nil
-                state = current; persist()
+                commit(current); persist()
             }
         } catch {
             // Tried again at the next check.
@@ -514,9 +539,10 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
                 current.saved.merge(seeded.saved) { old, _ in old }
                 current.folders.merge(seeded.folders) { old, _ in old }
                 current.seedPending = nil
-                state = current; persist()
+                commit(current); persist()
             } catch {
-                current.lastError = error.localizedDescription; state = current; persist(); return
+                if !Task.isCancelled { current.lastError = error.localizedDescription }
+                commit(current); persist(); return
             }
         }
         var changed = scan.entries.filter { entry in current.saved[entry.path].map { $0.asset != entry.asset || $0.mtime != entry.mtime } ?? true }
@@ -536,7 +562,7 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
                 let _: EmptyResponse? = try? await api.request("/v1/backups/\(current.backupId)/runs/\(run)/complete", method: "POST", body: [:])
                 resume.run = nil; persistResume()
             }
-            current.lastRunAt = SyncClock.iso(); current.lastError = nil; state = current; persist(); return
+            current.lastRunAt = SyncClock.iso(); current.lastError = nil; commit(current); persist(); return
         }
         let url = "/v1/backups/\(current.backupId)"
         var runId = resume.run ?? UUID().uuidString.lowercased()
@@ -557,6 +583,9 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
             resume.run = runId
             persistResume()
             var failure: String?
+            // Stopped by the connection, the server being busy or harbor0 stopping: the run stays open and the photos
+            // under way keep their uploads for next time.
+            var interrupted = false
             // A few photos at a time: most are small, and each spends seconds on the server's steps around its bytes.
             var next = 0
             var done = 0
@@ -568,7 +597,9 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
                 @MainActor func start() async -> Bool {
                     guard !stopped, next < changed.count, !Task.isCancelled, api.signedIn else { return false }
                     if let deadline, Date() > deadline { return false }
-                    if expensive && !current.cellular { waitingForWiFi = true; return false }
+                    // The settings as they are now, not as the run found them.
+                    if state?.paused == true && !manual { return false }
+                    if expensive && !(state?.cellular ?? current.cellular) { waitingForWiFi = true; return false }
                     let entry = changed[next]
                     next += 1
                     var parent = current.folders[entry.album]
@@ -600,13 +631,19 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
                     switch result {
                     case .success(let item):
                         current.saved[entry.path] = .init(asset: entry.asset, mtime: entry.mtime, itemId: item.id, revision: item.revision ?? 1)
-                        state = current
+                        // A photo saved: an earlier run's error no longer describes this backup.
+                        current.lastError = nil
+                        commit(current)
                         persistSoon()
                     case .failure(let error as APIError) where ["STORAGE_QUOTA_EXCEEDED", "E2EE_LOCKED", "BACKUP_DISCONNECTED"].contains(error.code ?? ""):
                         // Nothing more can be saved in this run.
                         failure = error.message
                         stopped = true
-                    case .failure(is CancellationError): stopped = true
+                    case .failure(let error) where Self.resumable(error):
+                        // Not this photo's fault. Going on would export and seal photo after photo only for each to
+                        // fail the same way (iOS cuts harbor0's network when it leaves the screen): stop here.
+                        interrupted = true
+                        stopped = true
                     case .failure(let error): failure = "\(entry.path): \(error.localizedDescription)"
                     }
                     // The same refusal for photo after photo is about this app or account, not those photos: stop
@@ -625,16 +662,30 @@ final class PhotoBackup: NSObject, ObservableObject, PHPhotoLibraryChangeObserve
                     _ = await start()
                 }
             }
+            if interrupted || Task.isCancelled {
+                // Carried on later, in the same run: when the library changes, harbor0 opens or this retry comes.
+                if !Task.isCancelled { retryLater() }
+                commit(current); persist(); return
+            }
             let _: EmptyResponse = try await api.request("\(url)/runs/\(runId)/complete", method: "POST", body: failure.map { ["error": String($0.prefix(2000))] } ?? [:])
             resume.run = nil
             persistResume()
             current.lastRunAt = SyncClock.iso()
             current.lastError = failure
         } catch {
-            current.lastError = error.localizedDescription
+            // Stopped (paused, or harbor0 leaving): not a failure. The run stays open and carries on next time.
+            if !Task.isCancelled { current.lastError = error.localizedDescription }
         }
-        state = current
+        commit(current)
         persist()
+    }
+
+    /// Tries an interrupted run again in a few minutes, after it has finished.
+    private func retryLater() {
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 180_000_000_000)
+            self?.schedule(after: 0)
+        }
     }
 
     /// Photos sent at once.

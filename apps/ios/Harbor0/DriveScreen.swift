@@ -239,10 +239,13 @@ struct DriveScreen: View {
 
     @ViewBuilder private var content: some View {
         if model.showsPlaces(workspace: workspace) && !model.loading {
-            ForEach(DrivePlace.allCases) { place in
-                PlaceRow(place: place, devices: devices(in: place).count,
-                         size: model.usage(model.folderIDs(in: place, workspace: workspace), workspace: workspace)) {
-                    model.open(place: place, workspace: workspace)
+            // Stacked like the file rows below: as direct children of the page they took its 12pt gaps between them.
+            VStack(spacing: 0) {
+                ForEach(DrivePlace.allCases) { place in
+                    PlaceRow(place: place, devices: devices(in: place).count,
+                             size: model.usage(model.folderIDs(in: place, workspace: workspace), workspace: workspace)) {
+                        model.open(place: place, workspace: workspace)
+                    }
                 }
             }
         }
