@@ -16,9 +16,13 @@ import { Input } from './ui/input';
 
 /** What `GET /v1/billing/lifetime` returns; amounts are in cents. */
 type LifetimeOffer = {
+  /** Seats go on sale in one wave a month, which staff open. */
+  open: boolean;
+  /** Seats in this month's wave, its own and those earlier months didn't sell. */
   seats: number;
-  /** Null until enough seats have sold for the count to be shown. */
+  /** Seats in this month's wave not yet sold. */
   seatsLeft: number | null;
+  /** No seat can be bought now: this month's wave is closed, or every seat in it is sold. */
   soldOut: boolean;
   /** Every seat left is in someone's checkout for now. */
   allHeld: boolean;
@@ -66,8 +70,13 @@ export function useLifetimeOffer(api: ApiClient, enabled = true) {
 
 const seatsLine = (offer: LifetimeOffer) =>
   offer.seatsLeft === null
-    ? `${offer.seats} lifetime seats in this sale.`
-    : `${offer.seatsLeft} of ${offer.seats} seats left.`;
+    ? `${offer.seats} lifetime seats this month.`
+    : `${offer.seatsLeft} of ${offer.seats} seats left this month.`;
+/** Why there is nothing to buy: this month's seats are sold, or the month's wave isn't open. */
+const closedLine = (offer: LifetimeOffer) =>
+  offer.open
+    ? 'This month’s lifetime seats are sold out. More go on sale next month.'
+    : 'Lifetime seats aren’t on sale right now. New seats go on sale once a month.';
 
 /**
  * Lifetime seats on the Storage page, behind the `lifetime-deal` flag: one payment for 1–5 TB.
@@ -124,7 +133,7 @@ export function LifetimeCard({ api }: { api: ApiClient }) {
             ? `You have ${lifetimeSize(owned.terabytes)} of lifetime storage, bought ${day(owned.purchasedAt)}.`
             : `You have a lifetime seat: ${lifetimeSize(owned.terabytes)}, bought ${day(owned.purchasedAt)}.`
           : !from
-            ? 'Lifetime seats are sold out.'
+            ? closedLine(offer.data)
             : `Pay once and keep the storage for as long as harbor0 runs. ${options.length > 1 ? 'From' : 'It’s'} ${money(from.amount, offer.data.currency)} for ${lifetimeSize(from.terabytes)}.${offer.data.seatsOpen ? ` ${seatsLine(offer.data)}` : ''}`
       }
       action={
