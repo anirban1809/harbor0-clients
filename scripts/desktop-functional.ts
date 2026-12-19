@@ -5,11 +5,12 @@ import {
   type Page,
 } from '@playwright/test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, stat, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, realpath, stat, rm, utimes } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { ApiClient, createTransport } from '@harbor/api-client';
 import { uploadFile } from '../apps/desktop/src/transfers';
+import { BACKUP_QUIET_MS } from '../apps/desktop/src/backups';
+import { PASSWORD, freshAccount, signInApi } from './local-accounts';
 
 // Requires the local development API. Native picker results are automated; file I/O,
 // OS encryption, Electron IPC, renderer actions, API calls, and storage are real.
@@ -34,6 +35,12 @@ async function check(name: string, fn: () => Promise<void>) {
     await page
       ?.screenshot({ path: path.join(evidence, `failure-${results.length}.png`) })
       .catch(() => {});
+    // What the page showed, to find the control a step was looking for.
+    await page
+      ?.locator('body')
+      .ariaSnapshot()
+      .then((tree) => writeFile(path.join(evidence, `failure-${results.length}.yml`), tree))
+      .catch(() => {});
   }
   await writeFile(
     path.join(evidence, 'results.json'),
@@ -41,23 +48,13 @@ async function check(name: string, fn: () => Promise<void>) {
   );
 }
 let sessionCounter = 0;
-async function loginApi(email: string) {
-  const response = await fetch(base + '/v1/auth/login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      email,
-      password: 'Development-only-123!',
-      deviceName: 'Desktop QA fixture ' + run + '-' + ++sessionCounter,
-      platform: 'MACOS',
-    }),
-  });
-  assert(response.ok);
-  const session = (await response.json()) as any;
-  return { api: new ApiClient(createTransport(base, async () => session.accessToken)), session };
-}
-const { api: alice } = await loginApi('alice@example.test');
-const { api: bob } = await loginApi('bob@example.test');
+// New accounts each run: see local-accounts.ts.
+const aliceAccount = await freshAccount(base, 'alice');
+const bobAccount = await freshAccount(base, 'bob');
+const loginApi = (email: string) =>
+  signInApi(base, email, 'Desktop QA fixture ' + run + '-' + ++sessionCounter);
+const { api: alice } = await loginApi(aliceAccount.email);
+const { api: bob } = await loginApi(bobAccount.email);
 const profile = path.join(dir, 'profile');
 const source = path.join(dir, `sample-${run}.txt`);
 const empty = path.join(dir, `empty-${run}.txt`);
@@ -74,7 +71,10 @@ async function launch() {
   page.setDefaultTimeout(12000);
   page.on('pageerror', (e) => errors.push(e.message));
   app.process().stderr?.on('data', (b) => {
-    if (/Error|failed/i.test(String(b))) errors.push(String(b));
+    // macOS doesn't let this unsigned test build post notifications; the app reports that and
+    // goes on, which is what it should do.
+    if (/Error|failed/i.test(String(b)) && !String(b).includes('desktop_notification_failed'))
+      errors.push(String(b));
   });
 }
 async function openFiles(files: string[], canceled = false) {
@@ -96,34 +96,54 @@ async function saveAs(filePath: string, canceled = false) {
     { filePath, canceled },
   );
 }
+const main = () => page.getByRole('main');
 async function nav(name: string) {
   if (name === 'Received' || name === 'Sent') {
     await nav('Shared');
     await page.getByRole('tab', { name, exact: true }).click();
     return;
   }
-  await page.locator('nav').getByRole('button', { name, exact: true }).click();
-  await expect(
-    page.getByRole('heading', { name: name === 'Sync' ? /^Sync on / : name, exact: true }),
-  ).toBeVisible();
+  await page
+    .getByRole('navigation', { name: 'Main navigation' })
+    .getByRole('button', { name, exact: true })
+    .click();
+  await expect(main().getByRole('heading', { level: 1, name, exact: true })).toBeVisible();
 }
-async function uiLogin(email = 'alice@example.test', password = 'Development-only-123!') {
+/** Opens Synced Folders or Backups in My Drive, then this computer's folder in it. */
+async function place(name: 'Synced Folders' | 'Backups') {
+  await nav('My Drive');
+  await main()
+    .getByRole('button', { name: new RegExp(`^${name},`) })
+    .click();
+  await main()
+    .getByRole('button', { name: /(synced|backup) folders?,/ })
+    .first()
+    .click();
+}
+async function uiLogin(email = aliceAccount.email, password = PASSWORD) {
   await page.getByLabel('Email', { exact: true }).fill(email);
   await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Sign in to local development' }).click();
 }
 const row = (name: string) =>
-  page
-    .locator('.file-entry-row, .simple-row, .connected-folder')
-    .filter({ has: page.locator('strong', { hasText: name }) });
+  main()
+    .getByRole('row')
+    .filter({ has: page.getByRole('button', { name, exact: true }) });
+async function openFolder(name: string) {
+  await row(name).getByRole('button', { name, exact: true }).click();
+  await expect(main().getByRole('heading', { level: 1, name, exact: true })).toBeVisible();
+}
 async function fileAction(name: string, action: string) {
   await page.getByRole('button', { name: `Actions for ${name}`, exact: true }).click();
   await page.getByRole('menuitem', { name: action, exact: true }).click();
 }
+/** The item named `name` in the cloud, once there: the app shows a change before it's saved. */
 async function currentItem(name: string, parent: string | null = null) {
-  const item = (await alice.list(parent)).items.find((i) => i.name === name);
-  assert(item, 'Missing remote item ' + name);
-  return item;
+  const find = async () => (await alice.list(parent)).items.find((i) => i.name === name);
+  await expect
+    .poll(async () => !!(await find()), { message: 'Missing remote item ' + name })
+    .toBe(true);
+  return (await find())!;
 }
 const op = () => ({ operationId: crypto.randomUUID() });
 let folder: any;
@@ -153,7 +173,7 @@ try {
     assert.deepEqual(security, { sandbox: true, isolated: true, node: false, keychain: true });
   });
   await check('Invalid password shows an error and keeps the user signed out', async () => {
-    await uiLogin('alice@example.test', 'incorrect-password');
+    await uiLogin(aliceAccount.email, 'incorrect-password');
     await expect(page.locator('.error')).toContainText('Development-only-123!');
     assert.equal((await page.evaluate(() => window.harbor.status())).signedIn, false);
   });
@@ -166,9 +186,9 @@ try {
     assert.equal((await page.evaluate(() => window.harbor.status())).signedIn, true);
   });
   await check('Create a folder through the desktop dialog', async () => {
-    await page.getByRole('button', { name: 'New folder', exact: true }).click();
-    await page.getByRole('dialog').getByLabel('Name', { exact: true }).fill(folderName);
-    await page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true }).click();
+    await main().getByRole('button', { name: 'New folder', exact: true }).click();
+    await main().getByRole('textbox', { name: 'Folder name', exact: true }).fill(folderName);
+    await main().getByRole('button', { name: 'Create', exact: true }).click();
     await expect(row(folderName)).toBeVisible();
     folder = await currentItem(folderName);
   });
@@ -180,18 +200,23 @@ try {
     folder = await currentItem(renamedFolder);
   });
   await check('Folder navigation and breadcrumbs', async () => {
-    await row(renamedFolder).getByRole('button', { name: renamedFolder, exact: true }).click();
-    await expect(page.locator('.file-toolbar')).toContainText(renamedFolder);
+    await openFolder(renamedFolder);
+    await expect(page.getByRole('navigation', { name: 'Drive location' })).toContainText(
+      renamedFolder,
+    );
   });
   await check('Native file-picker cancellation leaves Drive unchanged', async () => {
     await openFiles([], true);
-    await page.getByRole('button', { name: 'Upload files', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Upload files', exact: true })).toBeEnabled();
+    // The toolbar's; an empty folder shows another in its middle.
+    await main().getByRole('button', { name: 'Upload files', exact: true }).first().click();
+    await expect(
+      main().getByRole('button', { name: 'Upload files', exact: true }).first(),
+    ).toBeEnabled();
     assert.equal((await alice.list(folder.id)).items.length, 0);
   });
   await check('Upload multiple files: text, empty, and 11 MiB binary content', async () => {
     await openFiles([source, empty, large]);
-    await page.getByRole('button', { name: 'Upload files', exact: true }).click();
+    await main().getByRole('button', { name: 'Upload files', exact: true }).first().click();
     for (const file of [source, empty, large]) await expect(row(path.basename(file))).toBeVisible();
     uploaded = await currentItem(path.basename(source), folder.id);
     assert.equal((await currentItem(path.basename(large), folder.id)).sizeBytes, 11 * 1024 * 1024);
@@ -199,9 +224,8 @@ try {
   await check('Download through native save picker, verify exact content', async () => {
     const dest = path.join(dir, 'download.txt');
     await saveAs(dest);
-    await row(path.basename(source))
-      .getByRole('button', { name: path.basename(source), exact: true })
-      .click();
+    // Opening a file previews it; Download saves it.
+    await fileAction(path.basename(source), 'Download');
     await expect
       .poll(async () => readFile(dest, 'utf8').catch(() => ''))
       .toBe(await readFile(source, 'utf8'));
@@ -225,9 +249,12 @@ try {
   });
   await check('Trash a file and restore it', async () => {
     await nav('My Drive');
-    await row(renamedFolder).getByRole('button', { name: renamedFolder, exact: true }).click();
+    await openFolder(renamedFolder);
     await fileAction(path.basename(empty), 'Move to trash');
-    await page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true }).click();
+    await page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Move to trash', exact: true })
+      .click();
     await nav('Trash');
     await expect(row(path.basename(empty))).toBeVisible();
     await fileAction(path.basename(empty), 'Restore');
@@ -236,18 +263,26 @@ try {
   });
   await check('Send a file to a local test recipient and cancel from Sent', async () => {
     await nav('My Drive');
-    await row(renamedFolder).getByRole('button', { name: renamedFolder, exact: true }).click();
+    await openFolder(renamedFolder);
     await fileAction(path.basename(source), 'Send');
-    await page.getByRole('dialog').getByLabel('To', { exact: true }).fill('@bob');
-    await page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true }).click();
+    await page
+      .getByRole('dialog')
+      .getByLabel('To', { exact: true })
+      .fill(`@${bobAccount.username}`);
+    await page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(page.getByRole('dialog')).toBeHidden();
     await nav('Sent');
-    const card = page
-      .locator('.transfer-card')
+    const card = main()
+      .getByRole('listitem')
       .filter({ hasText: path.basename(source) })
       .last();
-    await expect(card).toContainText('PENDING');
-    await card.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await expect(card).toContainText('CANCELLED');
+    await expect(card).toContainText('Waiting for recipient');
+    await card.getByRole('button', { name: 'Cancel transfer', exact: true }).click();
+    await page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Cancel transfer', exact: true })
+      .click();
+    await expect(card).toContainText('Cancelled');
   });
   const incomingName = 'incoming-' + run + '.txt';
   const incoming = await uploadFile(
@@ -264,7 +299,7 @@ try {
         method: 'POST',
         body: {
           ...op(),
-          recipient: { type: 'USERNAME', value: 'alice' },
+          recipient: { type: 'USERNAME', value: aliceAccount.username },
           items: [{ driveItemId: incoming.id }],
         },
       })
@@ -273,28 +308,34 @@ try {
   const incomingTransfer = await sendIncoming();
   await check('Accept a received transfer, download it, and save to Drive', async () => {
     await nav('Received');
-    const card = page.locator('.transfer-card').filter({ hasText: incomingName }).last();
-    await card.getByRole('button', { name: 'accept', exact: true }).click();
-    await expect(card).toContainText('ACCEPTED');
+    const card = main().getByRole('listitem').filter({ hasText: incomingName }).last();
+    await card.getByRole('button', { name: 'Accept', exact: true }).click();
+    await expect(card).toContainText('Accepted');
     const dest = path.join(dir, 'received.txt');
     await saveAs(dest);
-    await card.getByRole('button', { name: 'Download', exact: true }).click();
+    await card.getByRole('button', { name: `Download ${incomingName}`, exact: true }).click();
     await expect
       .poll(async () => readFile(dest, 'utf8').catch(() => ''))
       .toBe(await readFile(source, 'utf8'));
     await card.getByRole('button', { name: 'Save to My Drive', exact: true }).click();
-    await expect(card.getByRole('button', { name: 'Saved', exact: true })).toBeDisabled();
-    assert((await alice.list()).items.some((i) => i.name === incomingName));
+    await expect(card).toContainText('Saved to My Drive');
+    await expect
+      .poll(async () => (await alice.list()).items.some((i) => i.name === incomingName))
+      .toBe(true);
   });
   await check('Decline a received transfer', async () => {
     const t = await sendIncoming();
     await nav('My Drive');
     await nav('Received');
-    await page
-      .locator('.transfer-card')
-      .filter({ hasText: 'PENDING' })
+    await main()
+      .getByRole('listitem')
+      .filter({ hasText: 'Waiting for you' })
       .filter({ hasText: incomingName })
-      .getByRole('button', { name: 'decline', exact: true })
+      .getByRole('button', { name: 'Decline', exact: true })
+      .click();
+    await page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Decline transfer', exact: true })
       .click();
     await expect
       .poll(
@@ -307,19 +348,28 @@ try {
   await check(
     'Devices lists sessions and revoking another test session blocks its access',
     async () => {
-      const other = await loginApi('alice@example.test');
+      const other = await loginApi(aliceAccount.email);
       await nav('Devices');
-      const card = page
-        .locator('.simple-row')
+      const card = main()
+        .getByRole('article')
         .filter({ has: page.getByText(other.session.device.name, { exact: true }) });
       await card.getByRole('button', { name: 'Revoke', exact: true }).click();
-      await page.getByRole('dialog').getByRole('button', { name: 'Revoke access' }).click();
-      await expect(card).toContainText('Revoked');
-      await assert.rejects(other.api.me(), /revoked/i);
+      await page
+        .getByRole('dialog')
+        .getByRole('button', { name: 'Revoke device', exact: true })
+        .click();
+      await expect(card).toHaveCount(0);
+      await expect
+        .poll(() =>
+          other.api.me().then(
+            () => 'still signed in',
+            (e: Error) => e.message,
+          ),
+        )
+        .toMatch(/revoked/i);
     },
   );
   await check('Map a selected cloud folder to a local folder and reconcile its files', async () => {
-    await nav('Sync');
     await openFiles([syncPath]);
     const selection = await page.evaluate(() => window.harbor.selectSyncLocal());
     assert(selection);
@@ -327,9 +377,9 @@ try {
       selectionId: selection.selectionId,
       cloudFolderId: folder.id,
     });
-    await nav('Devices');
-    await nav('Sync');
-    await expect(page.locator('.sync-folder-row')).toContainText('sync');
+    // Listed under this computer in My Drive's Synced Folders.
+    await place('Synced Folders');
+    await expect(row('sync').or(main().getByRole('button', { name: /^sync,/ }))).toBeVisible();
     syncRoot = (await page.evaluate(() => window.harbor.status())).roots.find(
       (r: any) => r.mode === 'sync',
     );
@@ -352,23 +402,34 @@ try {
       .toBe(true);
   });
   await check('Pause and resume global sync', async () => {
-    await page.getByRole('button', { name: 'Pause sync', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Resume sync', exact: true })).toBeVisible();
+    // In Settings, under Sync & backups, for everything on this computer.
+    await nav('Settings');
+    const computer = main().getByRole('listitem').filter({ hasText: 'On this computer' });
+    await computer.getByRole('button', { name: 'Pause', exact: true }).click();
+    await expect(computer.getByRole('button', { name: 'Resume', exact: true })).toBeVisible();
     assert.equal((await page.evaluate(() => window.harbor.status())).sync.paused, true);
-    await page.getByRole('button', { name: 'Resume sync', exact: true }).click();
-    assert.equal((await page.evaluate(() => window.harbor.status())).sync.paused, false);
+    await computer.getByRole('button', { name: 'Resume', exact: true }).click();
+    await expect
+      .poll(async () => (await page.evaluate(() => window.harbor.status())).sync.paused)
+      .toBe(false);
   });
   await check('Folder options persist pause and excluded paths', async () => {
-    await page.getByRole('button', { name: 'Manage sync', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Pause folder sync', exact: true }).click();
-    await page.getByRole('button', { name: 'Manage sync', exact: true }).click();
+    // On the folder's own page: open it from Synced Folders.
+    await place('Synced Folders');
+    await main()
+      .getByRole('button', { name: /^sync,/ })
+      .click();
+    // The folder's own panel, inside the page's file browser.
+    const synced = main().getByRole('region').filter({ hasText: 'Synced on this computer' }).last();
+    await synced.getByRole('button', { name: 'Pause', exact: true }).click();
+    await synced.getByRole('button', { name: 'More actions for sync', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Manage exclusions', exact: true }).click();
     await page.getByRole('dialog').locator('textarea').fill('Excluded');
     await page
       .getByRole('dialog')
       .getByRole('button', { name: 'Save exclusions', exact: true })
       .click();
-    await expect(page.locator('.sync-folder-state')).toContainText('Paused');
+    await expect(synced).toContainText('Paused');
     const root = (await page.evaluate(() => window.harbor.status())).roots.find(
       (r: any) => r.id === syncRoot.id,
     );
@@ -396,10 +457,16 @@ try {
   });
   await check('Choose a backup folder and upload its existing file', async () => {
     await writeFile(path.join(backupPath, 'backup-source.txt'), 'backup original');
-    await nav('Backups');
+    // Backed up once it has stopped changing for a while.
+    const settled = new Date(Date.now() - BACKUP_QUIET_MS - 1000);
+    await utimes(path.join(backupPath, 'backup-source.txt'), settled, settled);
+    await nav('My Drive');
+    await main()
+      .getByRole('button', { name: /^Backups,/ })
+      .click();
     await openFiles([backupPath]);
-    await page.getByRole('button', { name: 'Choose folder', exact: true }).click();
-    await expect(row('backup')).toBeVisible();
+    await main().getByRole('button', { name: 'Back up a folder', exact: true }).first().click();
+    await expect(main().getByRole('button', { name: /1 backup folder/ })).toBeVisible();
     backupRoot = (await page.evaluate(() => window.harbor.status())).roots.find(
       (r: any) => r.mode === 'backup',
     );
@@ -411,33 +478,43 @@ try {
       )
       .toBe(true);
   });
-  await check('Backup cloud edits leave source files unchanged', async () => {
+  await check('Backup files are read-only in the cloud; source files stay unchanged', async () => {
     const remote = await currentItem('backup-source.txt', backupRoot.remoteId);
-    await alice.request(`/v1/drive/items/${remote.id}`, {
-      method: 'PATCH',
-      body: { ...op(), baseRevision: remote.revision, name: 'cloud-renamed.txt' },
-    });
-    await expect
-      .poll(async () => (await page.evaluate(() => window.harbor.status())).sync.lastSync, {
-        timeout: 15000,
-      })
-      .not.toBeNull();
-    await new Promise((r) => setTimeout(r, 6000));
+    await assert.rejects(
+      alice.request(`/v1/drive/items/${remote.id}`, {
+        method: 'PATCH',
+        body: { ...op(), baseRevision: remote.revision, name: 'cloud-renamed.txt' },
+      }),
+      /read-only/,
+    );
     assert.equal(
       await readFile(path.join(backupPath, 'backup-source.txt'), 'utf8'),
       'backup original',
     );
     await assert.rejects(stat(path.join(backupPath, 'cloud-renamed.txt')), { code: 'ENOENT' });
   });
-  await check('Open backup folder calls the OS with the configured path', async () => {
+  await check('Open local folder calls the OS with the configured path', async () => {
     await app.evaluate(({ shell }) => {
       shell.openPath = async (p) => {
         (globalThis as any).__revealed = p;
         return '';
       };
     });
-    await row('backup').getByRole('button', { name: 'Open', exact: true }).click();
-    await expect.poll(() => app.evaluate(() => (globalThis as any).__revealed)).toBe(backupPath);
+    // A synced folder's page has the button.
+    await place('Synced Folders');
+    await main()
+      .getByRole('button', { name: /^sync,/ })
+      .click();
+    await main().getByRole('button', { name: 'Open local folder', exact: true }).click();
+    // Saved as its real path: on macOS the temporary folder is under /private.
+    await expect
+      .poll(() => app.evaluate(() => (globalThis as any).__revealed))
+      .toBe(await realpath(syncPath));
+    // A backup's page has none; the app's bridge opens it the same way.
+    await page.evaluate((rootId) => window.harbor.reveal({ rootId }), backupRoot.id);
+    await expect
+      .poll(() => app.evaluate(() => (globalThis as any).__revealed))
+      .toBe(await realpath(backupPath));
   });
   await check(
     'Export diagnostics contains sync information without tokens or full paths',
@@ -500,7 +577,7 @@ try {
     await assert.rejects(stat(path.join(profile, 'credentials.bin')), { code: 'ENOENT' });
   });
   await check('Another account gets a separate local sync profile', async () => {
-    await uiLogin('bob@example.test');
+    await uiLogin(bobAccount.email);
     await expect(page.locator('nav')).toBeVisible();
     const status = await page.evaluate(() => window.harbor.status());
     assert.equal(status.signedIn, true);

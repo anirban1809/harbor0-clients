@@ -3,6 +3,9 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 const output = 'test-results/drive-redesign';
+// File and folder rows; My Drive also pins Synced Folders, Backups and Archives above them.
+const fileRows = '.file-entry-row:not(.file-entry-pinned)';
+const fileCards = '.file-entry-card:not(.file-entry-pinned)';
 await mkdir(output, { recursive: true });
 const fixtures = [
   { id: 'projects', name: 'Projects', type: 'FOLDER', sizeBytes: 0, parentId: null },
@@ -50,30 +53,19 @@ function fixtureApi(initial: any[]) {
   let syncedIds: string[] = [];
   let syncFailure = false;
   let folderSyncState = 'SYNCING';
-  const cloudCopies: any[] = [];
   const calls: any[] = [];
   return (raw: string, method = 'GET', body: any = {}): any => {
     calls.push({ raw, method, body });
     const url = new URL(raw, 'http://fixture.test');
     const pathname = url.pathname;
     if (pathname === '/test/calls') return calls;
-    if (pathname === '/v1/drive/cloud-copies') return { items: cloudCopies, nextCursor: null };
-    if (pathname.endsWith('/copy-to-cloud') && method === 'POST') {
-      const source = items.find((item) => item.id === pathname.split('/')[4]);
-      const copy = {
-        id: `cloud-copy-${cloudCopies.length}`,
-        name: `${source.name} (cloud copy${cloudCopies.length ? ` ${cloudCopies.length + 1}` : ''})`,
-        rootId: `cloud-copy-root-${cloudCopies.length}`,
-        state: 'COMPLETED',
-        waiting: false,
-        createdAt: new Date().toISOString(),
-        mode: body.mode ?? 'SNAPSHOT',
-        ...(body.mode === 'SYNC' ? { syncStatus: 'SYNCED' } : {}),
+    // People to send to: one test account, found by its username.
+    if (pathname === '/v1/users/contacts' || pathname === '/v1/users/search')
+      return {
+        users: (url.searchParams.get('q') ?? 'test-recipient').includes('test')
+          ? [{ id: 'recipient', username: 'test-recipient', displayName: 'Test Recipient' }]
+          : [],
       };
-      cloudCopies.push(copy);
-      items.push({ ...source, id: copy.rootId, name: copy.name, parentId: null });
-      return { copy };
-    }
     if (pathname === '/test/sync-state') {
       folderSyncState = body.state;
       return {};
@@ -207,125 +199,38 @@ async function checkSeparation(page: Page, platform: string) {
       { ids, platform, fail, refresh },
     );
   }
-  await expect(page.getByRole('tab')).toHaveText(['Cloud', 'Backup', 'Sync']);
-  await expect(page.getByRole('heading', { name: 'Cloud files', exact: true })).toBeVisible();
-  await mappings([], true);
+  // My Drive lists cloud files only. Synced folders and backups are places pinned above them.
+  await expect(page.getByRole('tab')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^Synced Folders,/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Backups,/ })).toBeVisible();
+  // Until it knows which folders are synced, My Drive shows none of them and offers to retry.
+  await mappings(['projects'], true);
   await page.reload();
   await expect(page.getByRole('button', { name: 'Try again', exact: true })).toBeVisible();
-  await expect(page.locator('.file-entry-row')).toHaveCount(0);
+  await expect(page.locator(fileRows)).toHaveCount(0);
   await mappings(['projects'], false, false);
   await page.getByRole('button', { name: 'Try again', exact: true }).click();
-  await page.getByRole('tab', { name: 'Sync', exact: true }).click();
-
-  const cloud = page
-    .locator('.drive-section')
-    .filter({ has: page.getByRole('heading', { name: 'Cloud files', exact: true }) });
-  const synced = page
-    .locator('.drive-section')
-    .filter({ has: page.getByRole('heading', { name: 'Synced folders', exact: true }) });
-  await expect(synced.getByRole('button', { name: 'Projects', exact: true })).toBeVisible();
-  await expect(cloud.getByRole('button', { name: 'Projects', exact: true })).toHaveCount(0);
-  await expect(synced.getByRole('columnheader', { name: 'Sync status' })).toBeVisible();
-  await expect(synced.getByRole('columnheader', { name: 'Device', exact: true })).toHaveCount(0);
-  await expect(synced.locator('.file-device-column')).toHaveCount(0);
-  await page.setViewportSize({ width: 390, height: 900 });
-  const compactSyncLayout = await synced.locator('.file-entry-row').evaluate((row) => {
-    return {
-      nameWidth: row.querySelector('td')!.getBoundingClientRect().width,
-      pageOverflows: document.documentElement.scrollWidth > innerWidth,
-    };
-  });
-  expect(compactSyncLayout.nameWidth).toBeGreaterThan(200);
-  expect(compactSyncLayout.pageOverflows).toBe(false);
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await expect(
-    page.getByRole('combobox', { name: 'Filter by type' }).locator('option:checked'),
-  ).toHaveText('Type: All items');
-  await expect(
-    page.getByRole('combobox', { name: 'Filter by modified date' }).locator('option:checked'),
-  ).toHaveText('Modified: Any time');
-  await expect(page.getByRole('button', { name: 'Sort', exact: true })).toContainText(
-    'Modified, newest first',
-  );
-  await expect(synced.locator('td.file-sync-column .drive-sync-status')).toHaveText('Syncing');
-  for (const state of ['SYNCED', 'SYNCING']) {
-    await page.evaluate(
-      async ({ platform, state }) => {
-        if (platform === 'desktop')
-          await window.harbor.request({
-            path: '/test/sync-state',
-            method: 'POST',
-            body: { state },
-          });
-        else
-          await fetch('/api/test/sync-state', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ state }),
-          });
-      },
-      { platform, state },
-    );
-    // No reload or focus event: the status poll must notice backend confirmation.
-    await expect(synced.locator('.drive-sync-status')).toHaveText(
-      state === 'SYNCED' ? 'Synced' : 'Syncing',
-      { timeout: 12000 },
-    );
-  }
-
-  await mappings(['projects'], true);
-  await expect(page.getByRole('button', { name: 'Retry sync folder status' })).toBeVisible();
-  await expect(synced.getByRole('button', { name: 'Projects', exact: true })).toBeVisible();
-  await expect(page.locator('.file-entry-row')).toHaveCount(1);
-  await mappings(['projects']);
-  await expect(page.getByRole('button', { name: 'Retry sync folder status' })).toHaveCount(0);
-  await synced.getByRole('checkbox', { name: 'Select all files on this page' }).check();
-  await expect(page.locator('.drive-toolbar')).toContainText('1 selected');
-  await page.getByRole('tab', { name: 'Cloud', exact: true }).click();
-  await expect(cloud.locator('.file-entry-row')).toHaveCount(4);
-  await expect(page.getByRole('button', { name: 'Clear selection' })).toHaveCount(0);
-  await cloud.getByRole('checkbox', { name: 'Select all files on this page' }).check();
-  await expect(page.locator('.drive-toolbar')).toContainText('4 selected');
-  await page.getByRole('button', { name: 'Clear selection' }).click();
-  await page.getByRole('combobox', { name: 'Filter by type' }).selectOption('image');
-  await expect(cloud.locator('.file-entry-row')).toHaveCount(1);
-  await page.getByRole('combobox', { name: 'Filter by type' }).selectOption('all');
+  await expect(page.getByRole('button', { name: 'Design', exact: true })).toBeVisible();
+  // A synced folder leaves My Drive, and comes back once nothing syncs it.
+  await expect(page.getByRole('button', { name: 'Projects', exact: true })).toHaveCount(0);
+  await expect(page.locator(fileRows)).toHaveCount(4);
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
     if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth))
-      throw new Error(`${platform} split tables overflow`);
-    await page.screenshot({ path: `${output}/${platform}-sections-${width}.png`, fullPage: true });
+      throw new Error(`${platform} My Drive overflows`);
+    await page.screenshot({ path: `${output}/${platform}-my-drive-${width}.png`, fullPage: true });
   }
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.getByRole('tab', { name: 'Sync', exact: true }).click();
-  await synced.getByRole('button', { name: 'Projects', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Engine notes.md', exact: true })).toBeVisible();
-  await expect(page.locator('.drive-section')).toHaveCount(0);
-  await expect(page.getByRole('columnheader', { name: 'Sync status' })).toBeVisible();
-  await expect(page.locator('td.file-sync-column .drive-sync-status')).toHaveText('Synced');
-  await expect(page.locator('.drive-sync-status')).toHaveAttribute(
-    'title',
-    /2 of 2 linked devices confirmed.*Cloud copy removed/,
-  );
-  await page.screenshot({ path: `${output}/${platform}-file-sync-status.png`, fullPage: true });
-
-  await page
-    .getByRole('navigation', { name: 'Drive location' })
-    .getByRole(platform === 'web' ? 'link' : 'button', { name: 'My Drive', exact: true })
-    .click();
-  await expect(synced.getByRole('button', { name: 'Projects', exact: true })).toBeVisible();
   await mappings([]);
-  await expect(page.getByRole('heading', { name: 'No synced folders', exact: true })).toBeVisible();
-  await page.getByRole('tab', { name: 'Cloud', exact: true }).click();
-  await expect(cloud.getByRole('button', { name: 'Projects', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Projects', exact: true })).toBeVisible();
   console.log(
-    `PASS ${platform}: Cloud/Backup/Sync tabs, per-tab selection, filters, folder browsing, stopped mapping, responsive widths`,
+    `PASS ${platform}: My Drive lists cloud files only, pinned places, synced folders leave and return, responsive widths`,
   );
 }
 async function check(page: Page, platform: string) {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await expect(page.locator('.drive-collection .file-entry-row')).toHaveCount(5);
+  await expect(page.locator(`.drive-collection ${fileRows}`)).toHaveCount(5);
   await expect(page.locator('.workspace-overview, .drive-page .storage-overview')).toHaveCount(0);
   await expect(page.locator('.drive-collection th:visible')).toHaveText([
     'Name',
@@ -341,19 +246,25 @@ async function check(page: Page, platform: string) {
   await page.keyboard.press('Escape');
   for (const width of [1440, 1024, 768, 390]) {
     await page.setViewportSize({ width, height: 900 });
-    await expect(page.getByRole('columnheader', { name: 'Modified', exact: true })).toBeVisible();
+    // Phones show the size and date under each name rather than in columns.
+    const modified = page.getByRole('columnheader', { name: 'Modified', exact: true });
+    if (width > 640) await expect(modified).toBeVisible();
+    else await expect(modified).toBeHidden();
     if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth))
       throw new Error(`${platform} overflows at ${width}`);
     await page.screenshot({ path: `${output}/${platform}-${width}.png`, fullPage: true });
   }
   await page.setViewportSize({ width: 1440, height: 900 });
+  // The menu stays open while its options are switched.
   await page.getByRole('button', { name: 'Sort', exact: true }).click();
   await page.getByRole('menuitemcheckbox', { name: 'Show system files' }).click();
-  await expect(page.locator('.file-entry-row')).toHaveCount(7);
-  await page.getByRole('button', { name: 'Sort', exact: true }).click();
+  await expect(page.locator(fileRows)).toHaveCount(7);
   await page.getByRole('menuitemcheckbox', { name: 'Show system files' }).click();
+  await expect(page.locator(fileRows)).toHaveCount(5);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menu')).toHaveCount(0);
   await page.getByRole('combobox', { name: 'Filter by type' }).selectOption('image');
-  await expect(page.locator('.file-entry-row')).toHaveCount(1);
+  await expect(page.locator(fileRows)).toHaveCount(1);
   await page.getByRole('combobox', { name: 'Filter by type' }).selectOption('all');
   await page.getByRole('checkbox', { name: 'Select Projects', exact: true }).check();
   await page
@@ -370,6 +281,9 @@ async function check(page: Page, platform: string) {
     'Open',
     'Download',
     'Send',
+    'Share access',
+    // Only the web app's Drive offers this; the desktop app's doesn't.
+    ...(platform === 'web' ? ['Upload new version'] : []),
     'Rename',
     'Move',
     'Add to favorites',
@@ -380,17 +294,22 @@ async function check(page: Page, platform: string) {
   await page.getByRole('menuitem', { name: 'View details', exact: true }).click();
   await expect(page.getByRole('dialog')).toContainText('Created');
   await expect(page.getByRole('dialog')).toContainText('Shared access');
-  const panel = await page.getByRole('dialog').boundingBox();
-  if (!panel || panel.y !== 0 || Math.abs(panel.x + panel.width - 1440) > 1)
-    throw new Error('Details panel is not aligned to the right edge');
+  // A card floating 8 px in from the window's top and right edges.
+  // Measured once it has slid in.
+  await expect
+    .poll(async () => {
+      const panel = await page.getByRole('dialog').boundingBox();
+      return panel && [Math.round(panel.y), Math.round(panel.x + panel.width)];
+    })
+    .toEqual([8, 1440 - 8]);
   await page.screenshot({ path: `${output}/${platform}-details.png` });
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Grid view' }).click();
-  await expect(page.locator('.file-entry-card')).toHaveCount(5);
+  await expect(page.locator(fileCards)).toHaveCount(5);
   await expect(page.locator('.file-card-details')).toHaveCount(0);
   await page.screenshot({ path: `${output}/${platform}-grid.png` });
   await page.reload();
-  await expect(page.locator('.file-entry-card')).toHaveCount(5);
+  await expect(page.locator(fileCards)).toHaveCount(5);
   await page.getByRole('button', { name: 'List view' }).click();
   await page.getByRole('button', { name: 'New folder', exact: true }).click();
   await expect(page.getByRole('textbox', { name: 'Folder name' })).toBeFocused();
@@ -408,7 +327,7 @@ async function check(page: Page, platform: string) {
   await expect(page.getByRole('button', { name: 'Launch kit', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Projects', exact: true }).click();
   await expect(page.locator('.drive-breadcrumbs')).toContainText('Projects');
-  await expect(page.locator('.file-entry-row')).toHaveCount(1);
+  await expect(page.locator(fileRows)).toHaveCount(1);
   await page.getByPlaceholder('Search your files').fill('README');
   await expect(page.getByRole('button', { name: 'README.md', exact: true })).toBeVisible();
   await page.getByRole('combobox', { name: 'Search scope' }).selectOption('folder');
@@ -419,7 +338,7 @@ async function check(page: Page, platform: string) {
     .getByRole('navigation', { name: 'Drive location' })
     .getByRole(platform === 'web' ? 'link' : 'button', { name: 'My Drive', exact: true })
     .click();
-  await expect(page.locator('.file-entry-row')).toHaveCount(6);
+  await expect(page.locator(fileRows)).toHaveCount(6);
   await page.getByRole('button', { name: 'Design', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'This folder is empty' })).toBeVisible();
   await page.screenshot({ path: `${output}/${platform}-empty.png` });
@@ -436,7 +355,8 @@ async function check(page: Page, platform: string) {
   await page.getByRole('checkbox', { name: 'Select Brand guidelines.pdf', exact: true }).check();
   await expect(page.getByRole('button', { name: 'Share', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Send', exact: true }).click();
-  await page.getByRole('textbox', { name: 'To', exact: true }).fill('@test-recipient');
+  await page.getByRole('combobox', { name: 'To', exact: true }).fill('@test-recipient');
+  await expect(page.getByRole('dialog').getByLabel('Account found')).toBeVisible();
   await page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.getByRole('checkbox', { name: 'Select README.md', exact: true }).check();
@@ -487,117 +407,44 @@ async function checkRemoval(page: Page, platform: string) {
       });
     window.dispatchEvent(new Event('focus'));
   }, platform);
-  await page.getByRole('tab', { name: 'Sync', exact: true }).click();
-  const synced = page
-    .locator('.drive-section')
-    .filter({ has: page.getByRole('heading', { name: 'Synced folders', exact: true }) });
-  await expect(synced.getByRole('button', { name: 'Projects', exact: true })).toBeVisible();
-  await page.getByRole('checkbox', { name: 'Select Projects', exact: true }).check();
-  await expect(page.getByRole('button', { name: 'Move to trash', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Move', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Copy to cloud', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Share', exact: true })).toHaveCount(0);
-  for (const name of ['Download', 'Send', 'Copy to cloud'])
-    await expect(page.getByRole('button', { name, exact: true }).locator('svg')).toBeVisible();
-  await page.keyboard.press('Delete');
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
-  await page.getByPlaceholder('Search your files').fill('Projects');
+  // While synced, the folder stays out of My Drive's search as well, so nothing there can trash
+  // or move it. Its sync is managed from the app on the device that syncs it.
+  const search = page.getByPlaceholder('Search your files');
+  await search.fill('Projects');
   await expect(page.getByRole('heading', { name: 'Search results', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'No matching files', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Actions for Projects', exact: true })).toHaveCount(
+    0,
+  );
+  await page.getByRole('button', { name: 'Clear search', exact: true }).click();
+  // Once nothing syncs it, it's an ordinary cloud folder again.
+  await page.evaluate(async (platform) => {
+    if (platform === 'desktop')
+      await window.harbor.request({
+        path: '/test/sync-folders',
+        method: 'POST',
+        body: { ids: [] },
+      });
+    else
+      await fetch('/api/test/sync-folders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: [] }),
+      });
+    window.dispatchEvent(new Event('focus'));
+  }, platform);
+  await search.fill('Projects');
   await page.getByRole('button', { name: 'Actions for Projects', exact: true }).click();
-  await expect(page.getByRole('menuitem', { name: 'Remove from sync', exact: true })).toBeVisible();
-  await expect(page.getByRole('menuitem', { name: 'Move to trash', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('menuitem', { name: 'Move', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('menuitem', { name: 'Copy to cloud', exact: true })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: 'Move to trash', exact: true })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: 'Remove from sync', exact: true })).toHaveCount(
+    0,
+  );
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Clear search', exact: true }).click();
-  await expect(synced.getByRole('button', { name: 'Projects', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Actions for Projects', exact: true }).click();
-  await expect(page.getByRole('menuitem', { name: 'Move to trash', exact: true })).toHaveCount(0);
-  await page.getByRole('menuitem', { name: 'Copy to cloud', exact: true }).click();
-  await expect(page.getByRole('dialog')).toContainText(
-    'Future sync changes will not affect the copy',
-  );
-  await expect(page.getByRole('radio', { name: /One-time snapshot/ })).toBeChecked();
-  await expect(page.getByRole('radio', { name: /Keep synced/ })).not.toBeChecked();
-  await page.setViewportSize({ width: 390, height: 900 });
-  await page.screenshot({ path: `${output}/${platform}-copy-options-mobile.png` });
-  if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth))
-    throw new Error('Copy options overflow');
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
-  await expect(
-    page.getByRole('button', { name: 'Projects (cloud copy)', exact: true }),
-  ).toHaveCount(0);
-  await page.getByRole('button', { name: 'Actions for Projects', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Copy to cloud', exact: true }).click();
-  await page
-    .getByRole('dialog')
-    .getByRole('button', { name: 'Copy to cloud', exact: true })
-    .click();
-  const cloud = page
-    .locator('.drive-section')
-    .filter({ has: page.getByRole('heading', { name: 'Cloud files', exact: true }) });
-  await page.getByRole('tab', { name: 'Cloud', exact: true }).click();
-  await expect(
-    cloud.getByRole('button', { name: 'Projects (cloud copy)', exact: true }),
-  ).toBeVisible();
-  await page.getByRole('button', { name: 'Actions for Projects (cloud copy)' }).click();
-  await expect(page.getByRole('menuitem', { name: 'Move', exact: true })).toBeVisible();
-  await expect(page.getByRole('menuitem', { name: 'Copy to cloud', exact: true })).toHaveCount(0);
-  await page.keyboard.press('Escape');
-  await page.getByRole('tab', { name: 'Sync', exact: true }).click();
-  await page.getByRole('button', { name: 'Actions for Projects', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Copy to cloud', exact: true }).click();
-  await page.getByRole('radio', { name: /Keep synced/ }).check();
-  await expect(page.getByRole('radio', { name: /One-time snapshot/ })).not.toBeChecked();
-  await page.screenshot({ path: `${output}/${platform}-copy-options.png` });
-  await page
-    .getByRole('dialog')
-    .getByRole('button', { name: 'Copy to cloud', exact: true })
-    .click();
-  await expect(page.locator('.drive-feedback')).toHaveCount(0);
-  const activity = page.getByRole('button', { name: /^Activity notifications/ });
-  await expect(activity).toHaveAccessibleName(/unread/);
-  await activity.click();
-  const drawer = page.getByRole('dialog', { name: 'Activity', exact: true });
-  await expect(
-    drawer.getByText('“Projects (cloud copy 2)” is kept synced with your local folder.'),
-  ).toBeVisible();
-  await expect(drawer.getByText('“Projects (cloud copy)” saved in My Drive.')).toBeVisible();
-  await expect(page.locator('.activity-unread')).toHaveCount(0);
-  await page.screenshot({ path: `${output}/${platform}-activity.png` });
-  await page.setViewportSize({ width: 390, height: 844 });
-  expect(await drawer.evaluate((el) => el.getBoundingClientRect().right <= innerWidth)).toBe(true);
-  await page.screenshot({ path: `${output}/${platform}-activity-mobile.png` });
-  await page.keyboard.press('Escape');
-  await expect(activity).toBeFocused();
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.getByRole('tab', { name: 'Cloud', exact: true }).click();
-  await expect(
-    cloud.getByRole('button', { name: 'Projects (cloud copy 2)', exact: true }),
-  ).toBeVisible();
-  await page.getByRole('tab', { name: 'Sync', exact: true }).click();
-  await page.getByRole('button', { name: 'Actions for Projects', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Remove from sync', exact: true }).click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog).toContainText('all linked devices');
-  await expect(dialog).toContainText('Local folders and files will stay where they are');
-  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await expect(synced.getByRole('button', { name: 'Projects', exact: true })).toBeVisible();
-  await page.getByRole('tab', { name: 'Sync', exact: true }).click();
-  await page.getByRole('button', { name: 'Actions for Projects', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Remove from sync', exact: true }).click();
-  await dialog.getByRole('button', { name: 'Remove from sync', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Projects', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  await page.reload();
-  await expect(page.getByRole('heading', { name: 'My Drive', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Projects', exact: true })).toHaveCount(0);
   console.log(
     'PASS ' +
       platform +
-      ': Copy to cloud offers snapshot and ongoing sync, copies stay in Cloud files; synced folders cannot be trashed; remove from sync preserves cancellation and stays hidden after refresh',
+      ': synced folders stay out of search, so they cannot be trashed or moved from My Drive; unsynced they act as cloud folders',
   );
 }
 const browser = await chromium.launch();

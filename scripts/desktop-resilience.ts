@@ -1,5 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat, symlink } from 'node:fs/promises';
+import {
+  mkdtemp,
+  mkdir,
+  writeFile,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  symlink,
+  utimes,
+} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
@@ -8,6 +18,8 @@ import { ApiClient, createTransport } from '@harbor/api-client';
 import { uploadFile, downloadFile, type UploadState } from '../apps/desktop/src/transfers';
 import { Journal, type Root } from '../apps/desktop/src/journal';
 import { SyncEngine } from '../apps/desktop/src/sync';
+import { BACKUP_QUIET_MS } from '../apps/desktop/src/backups';
+import { freshAccount } from './local-accounts';
 
 const base = process.env.HARBOR_TEST_API ?? 'http://127.0.0.1:8787';
 const dir = await mkdtemp(path.join(os.tmpdir(), 'harbor-resilience-'));
@@ -26,16 +38,7 @@ async function check(name: string, fn: () => Promise<void>) {
   }
   await writeFile(path.join(evidence, 'results.json'), JSON.stringify(results, null, 2));
 }
-const login = (await fetch(base + '/v1/auth/login', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({
-    email: 'bob@example.test',
-    password: 'Development-only-123!',
-    deviceName: 'Desktop resilience',
-    platform: 'MACOS',
-  }),
-}).then((r) => r.json())) as any;
+const { session: login } = await freshAccount(base, 'resilience');
 const transport = createTransport(base, async () => login.accessToken);
 const api = new ApiClient(transport);
 const folder = (await api.createFolder('Resilience ' + Date.now())).item;
@@ -142,6 +145,14 @@ try {
     },
   );
   // Each scenario gets an independent engine and folder; real storage and journal.
+  /**
+   * Applies a folder change as the app does, then runs a full pass after it: the change starts a
+   * pass of its own, and a tick while one is under way returns without waiting for it.
+   */
+  async function changeRoot(engine: SyncEngine, root: Root) {
+    await engine.updateRoot(root);
+    await (engine as unknown as { work?: Promise<void> }).work;
+  }
   async function withEngine(
     name: string,
     fn: (ctx: {
@@ -153,7 +164,20 @@ try {
     }) => Promise<void>,
     mode: 'sync' | 'backup' = 'sync',
   ) {
-    const remote = (await api.createFolder(name, folder.id)).item.id;
+    // A backup goes to a backup of this device, made as the app makes one; a synced folder to
+    // a folder in My Drive.
+    const backup =
+      mode === 'backup'
+        ? (
+            await api.request('/v1/backups', {
+              method: 'POST',
+              body: { ...op(), deviceId: login.device.id, name },
+            })
+          ).root
+        : undefined;
+    const remote: string = backup
+      ? backup.remoteRootDriveItemId
+      : (await api.createFolder(name, folder.id)).item.id;
     const local = path.join(dir, name);
     await mkdir(local);
     const journal = new Journal(path.join(dir, name + '.sqlite'));
@@ -161,6 +185,7 @@ try {
       id: crypto.randomUUID(),
       localPath: local,
       remoteId: remote,
+      ...(backup ? { backupId: backup.id } : {}),
       mode,
       paused: false,
       excluded: [],
@@ -270,23 +295,24 @@ try {
     },
   );
   await check('Paused roots catch up on remote changes after resuming', async () => {
-    await withEngine('paused-root', async ({ engine, journal, root, remote, local }) => {
-      journal.root({ ...root, paused: true });
+    await withEngine('paused-root', async ({ engine, root, remote, local }) => {
+      // As the app does it (see main.ts): a resumed folder is matched with the cloud again.
+      await changeRoot(engine, { ...root, paused: true });
       await api.createFolder('created-while-paused', remote);
       await engine.tick();
       await assert.rejects(stat(path.join(local, 'created-while-paused')), { code: 'ENOENT' });
-      journal.root({ ...root, paused: false });
+      await changeRoot(engine, { ...root, paused: false });
       await engine.tick();
       assert((await stat(path.join(local, 'created-while-paused'))).isDirectory());
     });
   });
   await check('Removing an exclusion downloads cloud content previously skipped', async () => {
-    await withEngine('exclusion-catchup', async ({ engine, journal, root, remote, local }) => {
-      journal.root({ ...root, excluded: ['Excluded'] });
+    await withEngine('exclusion-catchup', async ({ engine, root, remote, local }) => {
+      await changeRoot(engine, { ...root, excluded: ['Excluded'] });
       await api.createFolder('Excluded', remote);
       await engine.tick();
       await assert.rejects(stat(path.join(local, 'Excluded')), { code: 'ENOENT' });
-      journal.root({ ...root, excluded: [] });
+      await changeRoot(engine, { ...root, excluded: [] });
       await engine.tick();
       assert((await stat(path.join(local, 'Excluded'))).isDirectory());
     });
@@ -294,11 +320,11 @@ try {
   await check('Removing an exclusion makes the watcher pick up local files again', async () => {
     await withEngine('watch-exclusion', async ({ engine, journal, root, local }) => {
       const excluded = { ...root, excluded: ['Excluded'] };
-      journal.root(excluded);
+      await changeRoot(engine, excluded);
       await mkdir(path.join(local, 'Excluded'));
       await engine.watch(excluded);
       await new Promise((r) => setTimeout(r, 300));
-      journal.root(root);
+      await changeRoot(engine, root);
       await writeFile(path.join(local, 'Excluded', 'new.txt'), 'local');
       await expect
         .poll(() => journal.jobs().some((j) => j.relativePath === 'Excluded/new.txt'), {
@@ -339,23 +365,31 @@ try {
       assert(journal.file(root.id, 'new/child.txt'));
     });
   });
-  await check('Deleting a cloud folder preserves its local tree in a recovery folder', async () => {
-    await withEngine('folder-delete', async ({ engine, journal, root, remote, local }) => {
-      await mkdir(path.join(local, 'keep'));
-      await writeFile(path.join(local, 'keep', 'child.txt'), 'keep me');
-      journal.enqueue(root.id, 'keep/child.txt', 'upsert');
-      await engine.tick();
-      const item = (await api.list(remote)).items.find((i) => i.name === 'keep')!;
-      await api.request(`/v1/drive/items/${item.id}`, {
-        method: 'DELETE',
-        body: { ...op(), baseRevision: item.revision },
+  await check(
+    'Deleting a cloud folder keeps unsynced local work in a recovery folder',
+    async () => {
+      await withEngine('folder-delete', async ({ engine, journal, root, remote, local }) => {
+        await mkdir(path.join(local, 'keep'));
+        await writeFile(path.join(local, 'keep', 'synced.txt'), 'in the cloud');
+        journal.enqueue(root.id, 'keep/synced.txt', 'upsert');
+        await engine.tick();
+        // Saved after that pass, so the cloud doesn't have it yet.
+        await writeFile(path.join(local, 'keep', 'child.txt'), 'keep me');
+        const item = (await api.list(remote)).items.find((i) => i.name === 'keep')!;
+        await api.request(`/v1/drive/items/${item.id}`, {
+          method: 'DELETE',
+          body: { ...op(), baseRevision: item.revision },
+        });
+        await engine.tick();
+        const recovered = (await readdir(local)).find((f) => f.includes('(Recovered by harbor0 '));
+        assert(recovered);
+        assert.equal(await readFile(path.join(local, recovered, 'child.txt'), 'utf8'), 'keep me');
+        // What the cloud had goes with the folder, to its trash.
+        await assert.rejects(stat(path.join(local, recovered, 'synced.txt')), { code: 'ENOENT' });
+        await assert.rejects(stat(path.join(local, 'keep')), { code: 'ENOENT' });
       });
-      await engine.tick();
-      const recovered = (await readdir(local)).find((f) => f.includes('(Recovered by harbor0 '));
-      assert(recovered);
-      assert.equal(await readFile(path.join(local, recovered, 'child.txt'), 'utf8'), 'keep me');
-    });
-  });
+    },
+  );
   await check('Offline jobs stay queued and succeed once the network returns', async () => {
     await withEngine('offline', async ({ journal, root, remote, local }) => {
       let offline = true;
@@ -386,8 +420,12 @@ try {
       async ({ engine, journal, root, remote, local }) => {
         const file = path.join(local, 'notes.txt');
         await writeFile(file, 'backup');
+        // Backed up once it has stopped changing for a while.
+        const old = new Date(Date.now() - BACKUP_QUIET_MS - 1000);
+        await utimes(file, old, old);
         journal.enqueue(root.id, 'notes.txt', 'upsert');
         await engine.tick();
+        assert((await api.list(remote)).items.some((i) => i.name === 'notes.txt'));
         await rm(file);
         journal.enqueue(root.id, 'notes.txt', 'delete');
         await engine.tick();
