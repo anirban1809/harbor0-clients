@@ -1,4 +1,4 @@
-import { copyFile, cp, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -77,6 +77,8 @@ else {
       `electron-builder@${builder}`,
       ...builderArgs,
     ]);
+    // A Linux-only build is the first to put anything in release, so the folder may not exist yet.
+    await mkdir('apps/desktop/release', { recursive: true });
     for (const file of await readdir(path.join(stage, 'release')))
       if (/-linux-.+\.(AppImage|deb|rpm)$/.test(file))
         await copyFile(path.join(stage, 'release', file), path.join('apps/desktop/release', file));
