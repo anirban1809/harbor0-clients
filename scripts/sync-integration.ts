@@ -1,24 +1,21 @@
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { ApiClient, createTransport } from '@harbor/api-client';
+import { freshAccount, signInApi } from './local-accounts';
 import { Journal, type Root } from '../apps/desktop/src/journal';
 import { SyncEngine } from '../apps/desktop/src/sync';
 import { uploadFile } from '../apps/desktop/src/transfers';
 const directory = await mkdtemp(path.join(os.tmpdir(), 'harbor-sync-e2e-'));
 const local = path.join(directory, 'sync');
 await mkdir(local);
-const login = (await fetch('http://127.0.0.1:8787/v1/auth/login', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({
-    email: 'alice@example.test',
-    password: 'Development-only-123!',
-    deviceName: 'Sync integration',
-    platform: 'MACOS',
-  }),
-}).then((r) => r.json())) as any;
-const api = new ApiClient(createTransport('http://127.0.0.1:8787', async () => login.accessToken));
+// A new account: the shared alice account has too many folders for a first sync pass to stay
+// under the per-user request limit.
+const account = await freshAccount('http://127.0.0.1:8787', 'syncqa');
+const { api, session: login } = await signInApi(
+  'http://127.0.0.1:8787',
+  account.email,
+  'Sync integration',
+);
 const { item: folder } = await api.createFolder('Sync verification ' + Date.now());
 const journal = new Journal(path.join(directory, 'journal.sqlite'));
 const root: Root = {

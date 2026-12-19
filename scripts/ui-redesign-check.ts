@@ -31,6 +31,8 @@ const items = [
   createdAt: '2026-09-20T10:15:00Z',
   favorite: false,
 }));
+// File and folder rows; My Drive also pins Synced Folders, Backups and Archives above them.
+const fileRows = '.file-entry-row:not(.file-entry-pinned)';
 async function checkAppearance(page: Page, platform: string) {
   const settings = () =>
     page
@@ -81,13 +83,15 @@ async function checkAppearance(page: Page, platform: string) {
   await expect.poll(() => token('primary-foreground')).toBe('');
   await page.getByRole('button', { name: 'System', exact: true }).click();
   await page.emulateMedia({ colorScheme: 'dark' });
-  await expect(page.locator('html')).toHaveClass('dark');
+  await expect(page.locator('html')).toHaveClass(/\bdark\b/);
   await page.emulateMedia({ colorScheme: 'light' });
-  await expect(page.locator('html')).not.toHaveClass('dark');
+  await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
   await page.getByRole('button', { name: 'Light', exact: true }).click();
   // Mixed light/dark surfaces must retain readable controls on the card.
   await page.getByRole('textbox', { name: 'Background hex color', exact: true }).fill('#000000');
+  // White is already the light cards' color, so typing it changes nothing until Enter.
   await page.getByRole('textbox', { name: 'Cards hex color', exact: true }).fill('#ffffff');
+  await page.getByRole('textbox', { name: 'Cards hex color', exact: true }).press('Enter');
   await expect(page.getByRole('button', { name: 'Reset light colors', exact: true })).toHaveCSS(
     'color',
     'rgb(0, 0, 0)',
@@ -137,9 +141,10 @@ async function checkEmptyViews(page: Page, platform: 'web' | 'desktop') {
       .getByRole(platform === 'web' ? 'link' : 'button', { name, exact: true })
       .click();
   };
-  await expect(
-    empty.getByRole('heading', { name: 'This folder is empty', exact: true }),
-  ).toBeVisible();
+  // An empty My Drive still lists its pinned places, and nothing else.
+  const main = page.getByRole('main');
+  await expect(page.locator('.file-entry-pinned').first()).toBeVisible();
+  await expect(page.locator(fileRows)).toHaveCount(0);
   await page.evaluate(async () => {
     await document.fonts.ready;
     window.scrollTo(0, 0);
@@ -149,12 +154,12 @@ async function checkEmptyViews(page: Page, platform: 'web' | 'desktop') {
     path: `test-results/ui-redesign/${platform}-empty-drive.png`,
     fullPage: true,
   });
-  await empty.getByRole('button', { name: 'New folder', exact: true }).click();
+  await main.getByRole('button', { name: 'New folder', exact: true }).click();
   await expect(page.getByRole('textbox', { name: 'Folder name', exact: true })).toBeFocused();
   await page.keyboard.press('Escape');
   if (platform === 'web') {
     const upload = page.waitForEvent('filechooser');
-    await empty.getByRole('button', { name: 'Upload files', exact: true }).click();
+    await main.getByRole('button', { name: 'Upload files', exact: true }).first().click();
     await upload;
   }
   for (const [section, title] of [
@@ -226,13 +231,20 @@ await page.route('**/api/**', async (route) => {
     });
   }
   await new Promise((resolve) => setTimeout(resolve, 500));
-  if (failShared && url.includes('/v1/shares'))
+  // Shared lists transfers (folder invitations, above them, load on their own).
+  if (failShared && url.includes('/v1/transfers'))
     return route.fulfill({
       status: 503,
       json: { error: { code: 'UNAVAILABLE', message: 'Temporarily unavailable' } },
     });
   if (url.includes('/drive/folders/root/children')) await firstFiles;
-  const empty = emptyFiles || url.includes('/ideas/') || url.includes('/versions');
+  // Only Drive listings hold the files: the app takes folders in a sync, backup or device list
+  // out of My Drive.
+  const empty =
+    emptyFiles ||
+    !/\/v1\/(drive|search)/.test(url) ||
+    url.includes('/ideas/') ||
+    url.includes('/versions');
   const item = items.find((item) => url.endsWith(`/v1/drive/items/${item.id}`));
   if (item) return route.fulfill({ json: { item: { ...item, parentId: null } } });
   return route.fulfill({ json: { items: empty ? [] : items, nextCursor: null } });
@@ -249,7 +261,7 @@ try {
   await expect(page.locator('.empty-state')).toHaveCount(0);
   await page.screenshot({ path: 'test-results/ui-redesign/web-files-loading.png' });
   releaseFirstFiles();
-  await expect(page.locator('.file-entry-row')).toHaveCount(4);
+  await expect(page.locator(fileRows)).toHaveCount(4);
   await expect(page.getByRole('columnheader', { name: 'Created', exact: true })).toHaveCount(0);
   await expect(
     page.getByRole('button', { name: 'Brand guidelines.pdf', exact: true }),
@@ -273,11 +285,11 @@ try {
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).not.toBeVisible();
   await page.getByRole('button', { name: 'Switch to dark theme' }).click();
-  await expect(page.locator('html')).toHaveClass('dark');
+  await expect(page.locator('html')).toHaveClass(/\bdark\b/);
   await expect.poll(() => (accountAppearance as { preference?: string })?.preference).toBe('dark');
   await page.reload();
-  await expect(page.locator('html')).toHaveClass('dark');
-  await expect(page.locator('.file-entry-row')).toHaveCount(4);
+  await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+  await expect(page.locator(fileRows)).toHaveCount(4);
   await page.waitForTimeout(250);
   await page.screenshot({ path: 'test-results/ui-redesign/web-dark.png', fullPage: true });
   await page.getByRole('button', { name: 'Grid view' }).click();
@@ -288,7 +300,12 @@ try {
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Switch to light theme' }).click();
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(page.getByRole('link', { name: 'My Drive', exact: true })).toBeVisible();
+  // Phones get a tab bar at the bottom instead of the side navigation.
+  await expect(
+    page
+      .getByRole('navigation', { name: 'Tab bar', exact: true })
+      .getByRole('link', { name: 'Drive', exact: true }),
+  ).toBeVisible();
   if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth))
     throw new Error('Mobile horizontal overflow');
   await page.waitForTimeout(250);
@@ -302,7 +319,7 @@ try {
     .getByRole('navigation', { name: 'Drive location' })
     .getByRole('link', { name: 'My Drive', exact: true })
     .click();
-  await expect(page.locator('.file-entry-row')).toHaveCount(4);
+  await expect(page.locator(fileRows)).toHaveCount(4);
   await page.getByRole('button', { name: 'Actions for Brand guidelines.pdf', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Version history', exact: true }).click();
   await expect(
@@ -320,13 +337,13 @@ try {
   await expect(page.getByRole('heading', { name: 'No matching files', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Clear search', exact: true }).click();
   await expect(page.getByPlaceholder('Search your files')).toHaveValue('');
-  await page.getByRole('link', { name: 'Notifications', exact: true }).click();
+  // From the bell's menu in the top bar.
+  await page.getByRole('button', { name: /^Activity notifications/ }).click();
+  await page.getByRole('button', { name: 'All notifications', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'No notifications', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Back to My Drive', exact: true }).click();
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(
-    page.getByRole('heading', { name: 'This folder is empty', exact: true }),
-  ).toBeVisible();
+  await expect(page.locator('.file-entry-pinned').first()).toBeVisible();
   if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth))
     throw new Error('Mobile empty state horizontal overflow');
   await page.screenshot({ path: 'test-results/ui-redesign/web-empty-mobile.png', fullPage: true });
@@ -340,10 +357,12 @@ try {
   await expect(
     page.getByRole('heading', { name: 'This view couldn’t be loaded.', exact: true }),
   ).toBeVisible({ timeout: 15000 });
-  await expect(page.getByRole('heading', { name: 'No shared files', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'No received files', exact: true })).toHaveCount(
+    0,
+  );
   failShared = false;
   await page.getByRole('button', { name: 'Try again', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'No shared files', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'No received files', exact: true })).toBeVisible();
   if (errors.length) throw new Error(errors.join('\n'));
   console.log(
     'PASS: web login, file list/grid, dialog focus and Escape, menu, persisted theme, mobile overflow',
@@ -390,12 +409,19 @@ try {
           },
         };
       }
+      // Opening a folder reads the folder itself, then its children.
+      const item = fixtures.find((item) => input.path === `/v1/drive/items/${item.id}`);
+      if (item) return { ok: true, data: { item: { ...item, parentId: null } } };
       if (input.path.includes('/work/')) return { ok: false, error: 'Could not reach the server.' };
       if (input.path.includes('/ideas/'))
         return {
           ok: true,
           data: { items: [{ ...fixtures[0], id: 'old', name: 'Old folder response' }] },
         };
+      // Only Drive listings hold the files: the app takes folders in a sync, backup or device
+      // list out of My Drive.
+      if (!/^\/v1\/(drive|search)/.test(input.path))
+        return { ok: true, data: { items: [], nextCursor: null } };
       const last = input.path.includes('cursor=second');
       return {
         ok: true,
@@ -408,18 +434,18 @@ try {
   await expect(desktop.getByRole('status', { name: 'Loading files', exact: true })).toBeVisible();
   await expect(desktop.locator('.empty-state')).toHaveCount(0);
   await desktop.screenshot({ path: 'test-results/ui-redesign/desktop-files-loading.png' });
-  await expect(desktop.locator('.file-entry-row')).toHaveCount(4);
+  await expect(desktop.locator(fileRows)).toHaveCount(4);
   await desktop.waitForTimeout(250);
   await desktop.screenshot({ path: 'test-results/ui-redesign/desktop-light.png' });
   await desktop.getByRole('button', { name: 'New folder', exact: true }).click();
   await expect(desktop.getByRole('textbox', { name: 'Folder name', exact: true })).toBeFocused();
   await desktop.keyboard.press('Escape');
   await desktop.getByRole('button', { name: 'Switch to dark theme' }).click();
-  await expect(desktop.locator('html')).toHaveClass('dark');
+  await expect(desktop.locator('html')).toHaveClass(/\bdark\b/);
   await desktop.waitForTimeout(250);
   await desktop.screenshot({ path: 'test-results/ui-redesign/desktop-dark.png' });
   // Drive loads all result pages before applying folder-wide sorting.
-  await expect(desktop.locator('.file-entry-row')).toHaveCount(4);
+  await expect(desktop.locator(fileRows)).toHaveCount(4);
   await desktop
     .getByRole('button', { name: 'Actions for Brand guidelines.pdf', exact: true })
     .click();
@@ -430,7 +456,7 @@ try {
   await expect(
     desktop.getByRole('heading', { name: 'We couldn’t load these files.' }),
   ).toBeVisible();
-  await expect(desktop.locator('.file-entry-row')).toHaveCount(0);
+  await expect(desktop.locator(fileRows)).toHaveCount(0);
   await desktop.getByRole('button', { name: 'Try again', exact: true }).click();
   await expect(desktop.getByRole('status', { name: 'Loading files', exact: true })).toBeVisible();
   await expect(
@@ -440,14 +466,14 @@ try {
     .getByRole('navigation', { name: 'Main navigation' })
     .getByRole('button', { name: 'My Drive', exact: true })
     .click();
-  await expect(desktop.locator('.file-entry-row')).toHaveCount(4);
+  await expect(desktop.locator(fileRows)).toHaveCount(4);
   await desktop.getByRole('button', { name: 'Creative projects', exact: true }).click();
   await expect(desktop.getByRole('status', { name: 'Loading files', exact: true })).toBeVisible();
   await desktop
     .getByRole('navigation', { name: 'Main navigation' })
     .getByRole('button', { name: 'My Drive', exact: true })
     .click();
-  await expect(desktop.locator('.file-entry-row')).toHaveCount(4);
+  await expect(desktop.locator(fileRows)).toHaveCount(4);
   await desktop.waitForTimeout(1300);
   await expect(
     desktop.getByRole('button', { name: 'Old folder response', exact: true }),
@@ -455,9 +481,10 @@ try {
   console.log(
     'PASS: file skeletons, table metadata, selection, desktop pagination, retry, stale response protection',
   );
-  await desktop.getByRole('button', { name: 'Sync', exact: true }).click();
+  // Synced folders and backups are places pinned at the top of My Drive.
+  await desktop.getByRole('button', { name: /^Synced Folders,/ }).click();
   await expect(
-    desktop.getByRole('heading', { name: 'Folders synced on this computer' }),
+    desktop.getByRole('heading', { name: 'Synced Folders', level: 1, exact: true }),
   ).toBeVisible();
   await checkAppearance(desktop, 'desktop');
   await desktop.getByRole('button', { name: 'Reset light colors', exact: true }).click();
@@ -492,28 +519,31 @@ try {
   });
   await desktop.reload();
   await checkEmptyViews(desktop, 'desktop');
-  await desktop
-    .getByRole('navigation', { name: 'Main navigation' })
-    .getByRole('button', { name: 'Backups', exact: true })
-    .click();
+  const myDrive = () =>
+    desktop
+      .getByRole('navigation', { name: 'Main navigation' })
+      .getByRole('button', { name: 'My Drive', exact: true })
+      .click();
+  await myDrive();
+  await desktop.getByRole('button', { name: /^Backups,/ }).click();
   await expect(
-    desktop.getByRole('heading', { name: 'No backup folders', exact: true }),
+    desktop.getByRole('heading', { name: 'Nothing in Backups yet', exact: true }),
   ).toBeVisible();
-  await expect(desktop.getByRole('button', { name: 'Choose folder', exact: true })).toBeVisible();
+  await expect(
+    // Beside the heading, and again in the empty page.
+    desktop.getByRole('button', { name: 'Back up a folder', exact: true }).first(),
+  ).toBeVisible();
   await desktop.screenshot({
     path: 'test-results/ui-redesign/desktop-empty-backups.png',
     fullPage: true,
   });
-  await desktop
-    .getByRole('navigation', { name: 'Main navigation' })
-    .getByRole('button', { name: 'Sync', exact: true })
-    .click();
+  await myDrive();
+  await desktop.getByRole('button', { name: /^Synced Folders,/ }).click();
+  await desktop.getByRole('button', { name: 'Sync a folder', exact: true }).first().click();
   await expect(
-    desktop.getByRole('heading', {
-      name: 'Choose what stays synced on this computer',
-      exact: true,
-    }),
+    desktop.getByRole('dialog').getByRole('heading', { name: 'Add folder to sync', exact: true }),
   ).toBeVisible();
+  await desktop.keyboard.press('Escape');
   console.log('PASS: native Electron login, file list, dialog focus, theme, sync navigation');
 } finally {
   await app.close();

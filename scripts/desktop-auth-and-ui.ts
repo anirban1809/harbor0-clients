@@ -5,10 +5,11 @@ import {
   type Page,
 } from '@playwright/test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, writeFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, writeFile, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { ApiClient, createTransport } from '@harbor/api-client';
+import { Journal } from '../apps/desktop/src/journal';
 
 // Production-mode requests are routed to the local development API. The desktop
 // credential form, IPC, session renewal and OS encryption are real; no browser is used.
@@ -31,6 +32,12 @@ async function check(name: string, fn: () => Promise<void>) {
     console.log('FAIL ' + name + ': ' + detail.slice(0, 350));
     await page
       .screenshot({ path: path.join(evidence, `failure-${results.length}.png`) })
+      .catch(() => {});
+    // What the page showed, to find the control a step was looking for.
+    await page
+      .locator('body')
+      .ariaSnapshot()
+      .then((tree) => writeFile(path.join(evidence, `failure-${results.length}.yml`), tree))
       .catch(() => {});
   }
   await writeFile(path.join(evidence, 'results.json'), JSON.stringify(results, null, 2));
@@ -60,9 +67,13 @@ const session = await post('/v1/auth/login', {
   platform: 'MACOS',
 });
 const api = new ApiClient(createTransport(base, async () => session.accessToken));
-try {
+/**
+ * Starts the app as a production build, with a profile of its own. `before` runs in its main
+ * process before the window opens.
+ */
+async function launch(profile: string, before?: () => Promise<void>) {
   app = await electron.launch({
-    args: ['apps/desktop', `--user-data-dir=${dir}/profile`],
+    args: ['apps/desktop', `--user-data-dir=${dir}/${profile}`],
     env: {
       ...process.env,
       HARBOR_DEV_AUTH: 'false',
@@ -71,9 +82,14 @@ try {
       HARBOR_COGNITO_CLIENT_ID: '',
     },
   });
+  await before?.();
   page = await app.firstWindow();
   page.setDefaultTimeout(8000);
   await expect(page.getByRole('heading', { name: 'Sign in to harbor0' })).toBeVisible();
+  await routeAuth();
+}
+/** Sends the production API's requests to the local one, counting sign-ins and renewals. */
+async function routeAuth() {
   await app.evaluate(
     ({ shell }, config) => {
       const g = globalThis as any;
@@ -104,6 +120,9 @@ try {
     },
     { base },
   );
+}
+try {
+  await launch('profile');
   async function fillCredentials(password = 'Development-only-123!') {
     await page.getByLabel('Email', { exact: true }).fill(email);
     await page.getByLabel('Password', { exact: true }).fill(password);
@@ -186,14 +205,20 @@ try {
           { timeout: 2000 },
         )
         .toBe(true);
+      // Closed again, so the checks after it start from Drive.
+      const dialog = page.getByRole('dialog');
+      if (await dialog.isVisible()) await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await expect(dialog).toBeHidden();
     });
     await check('Duplicate folder name reports an actionable error', async () => {
       await api.createFolder('Duplicate');
-      await page.getByRole('button', { name: 'New folder', exact: true }).click();
-      await page.getByRole('dialog').getByLabel('Name', { exact: true }).fill('Duplicate');
-      await page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true }).click();
-      await expect(page.getByRole('dialog').locator('.error')).toContainText(/name|exists/i);
-      await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
+      const main = page.getByRole('main');
+      await main.getByRole('button', { name: 'New folder', exact: true }).click();
+      await main.getByRole('textbox', { name: 'Folder name', exact: true }).fill('Duplicate');
+      await main.getByRole('button', { name: 'Create', exact: true }).click();
+      // The form closes and says why the folder wasn't made.
+      await expect(main.getByRole('alert').filter({ hasText: /already exists/i })).toBeVisible();
+      await expect(main.getByRole('textbox', { name: 'Folder name' })).toBeHidden();
     });
     await check('A Drive folder with 101 children exposes every item', async () => {
       const folder = (await api.createFolder('Pagination fixture')).item;
@@ -203,32 +228,101 @@ try {
       assert.equal(first.items.length, 100);
       assert(first.nextCursor);
       assert.equal((await api.list(folder.id, first.nextCursor)).items.length, 1);
-      await page.locator('nav').getByRole('button', { name: 'Settings', exact: true }).click();
-      await page.locator('nav').getByRole('button', { name: 'My Drive', exact: true }).click();
+      const nav = page.getByRole('navigation', { name: 'Main navigation' });
+      await nav.getByRole('button', { name: 'Settings', exact: true }).click();
+      await nav.getByRole('button', { name: 'My Drive', exact: true }).click();
       await page
         .locator('.file-entry-row')
         .filter({ hasText: 'Pagination fixture' })
         .getByRole('button', { name: 'Pagination fixture', exact: true })
         .click();
-      await expect(page.locator('.file-entry-row')).toHaveCount(100, { timeout: 3000 });
-      await page.getByRole('button', { name: 'Next page', exact: true }).click();
-      await expect(page.locator('.file-entry-row')).toHaveCount(1);
+      // The second page loads below the first, on its own as the end comes into view or from
+      // Load more files.
+      const rows = page.locator('.file-entry-row:not(.file-entry-pinned)');
+      await expect(rows.first()).toBeVisible();
+      const more = page.getByRole('button', { name: 'Load more files', exact: true }).first();
+      if (await more.isVisible()) await more.click();
+      await expect(rows).toHaveCount(101, { timeout: 5000 });
       await expect(page.getByRole('button', { name: 'Child 100', exact: true })).toBeVisible();
     });
   }
   await check(
-    'Sign-in refuses to store credentials when the OS keychain is unavailable',
+    'A saved key the keychain can’t open is kept, and a new identity needs the person’s choice',
     async () => {
-      await page.evaluate(() => window.harbor.logout());
-      await page.reload();
-      await expect(page.getByRole('heading', { name: 'Sign in to harbor0' })).toBeVisible();
-      await app.evaluate(({ safeStorage }) => {
-        safeStorage.isEncryptionAvailable = () => false;
-      });
+      await app.close();
+      await launch('locked-key');
       await fillCredentials();
       await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-      await expect(page.getByRole('alert')).toContainText('Enable an OS keychain');
-      await assert.rejects(readFile(path.join(dir, 'profile/credentials.bin')), { code: 'ENOENT' });
+      await expect(page.getByRole('heading', { name: 'My Drive', exact: true })).toBeVisible();
+      await app.close();
+      // As if the keychain were reset: the saved key is still there but can't be opened.
+      const accounts = path.join(dir, 'locked-key/accounts');
+      const [name] = await readdir(accounts);
+      const journalFile = path.join(accounts, name);
+      let journal = new Journal(journalFile);
+      const unreadable = Buffer.from('v11 not sealed by this keychain').toString('base64');
+      journal.set('deviceKey', unreadable);
+      const publicId = journal.get<string>('publicId');
+      journal.close();
+
+      // The saved session opens on its own, then stops at the key and says what to do.
+      await launch('locked-key');
+      await expect(page.getByText(/couldn’t open this computer’s saved identity/)).toBeVisible({
+        timeout: 20000,
+      });
+      await page.screenshot({ path: path.join(evidence, 'device-key-unreadable.png') });
+      // Signing in again doesn't replace the key either.
+      await fillCredentials();
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+      await expect(page.getByText(/couldn’t open this computer’s saved identity/)).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'My Drive', exact: true })).toBeHidden();
+      await app.close();
+      journal = new Journal(journalFile);
+      assert.equal(journal.get<string>('deviceKey'), unreadable);
+      assert.equal(journal.get<string>('publicId'), publicId);
+      journal.close();
+
+      // Setting up as new is a choice, confirmed, and takes effect at the next sign-in. After a
+      // restart the problem shows again once someone signs in.
+      await launch('locked-key');
+      await fillCredentials();
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+      await page.getByRole('button', { name: 'Set up as a new computer…' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Set up this computer as new?' });
+      await dialog.getByRole('button', { name: 'Set up as new' }).click();
+      await expect(dialog).toBeHidden();
+      await expect(
+        page.getByText('Sign in to finish setting this computer up as new.'),
+      ).toBeVisible();
+      await fillCredentials();
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'My Drive', exact: true })).toBeVisible();
+      await app.close();
+      journal = new Journal(journalFile);
+      assert.notEqual(journal.get<string>('deviceKey'), unreadable);
+      assert.notEqual(journal.get<string>('publicId'), publicId);
+      journal.close();
+      await launch('profile');
+    },
+  );
+  await check(
+    'Sign-in refuses to store credentials when the OS keychain is unavailable',
+    async () => {
+      // The app asks once, at its first status update, and remembers the answer: so a new start,
+      // with the keychain gone before the window opens.
+      await app.close();
+      await launch('no-keychain', async () => {
+        await app.evaluate(({ safeStorage }) => {
+          safeStorage.isEncryptionAvailable = () => false;
+        });
+      });
+      // Said before anything is typed, and signing in stays off.
+      await expect(page.getByText(/Enable an OS keychain before signing in/)).toBeVisible();
+      await fillCredentials();
+      await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeDisabled();
+      await assert.rejects(readFile(path.join(dir, 'no-keychain/credentials.bin')), {
+        code: 'ENOENT',
+      });
       assert.deepEqual(await app.evaluate(() => (globalThis as any).__auth.urls), []);
       assert.equal((await page.evaluate(() => window.harbor.status())).signedIn, false);
     },

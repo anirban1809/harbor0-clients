@@ -98,9 +98,10 @@ const server = createServer(async (req, res) => {
     for await (const chunk of req) body += chunk;
     const id = JSON.parse(body).driveItemId;
     res.setHeader('Content-Type', 'application/json');
+    // A server error: the desktop app waits out and retries a 503, so it would never show one.
     if (id === 'error' && failDownloads) {
-      res.writeHead(503);
-      res.end(JSON.stringify({ error: { code: 'UNAVAILABLE', message: 'Try again' } }));
+      res.writeHead(500);
+      res.end(JSON.stringify({ error: { code: 'INTERNAL_ERROR', message: 'Try again' } }));
       return;
     }
     res.end(
@@ -173,16 +174,18 @@ async function checks(page: Page, platform: string) {
   await expect(dialog).not.toHaveAttribute('aria-modal', 'true');
   await expect(page.locator('.dialog-backdrop')).toHaveCount(0);
   const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+  // A card floating 8 px in from the window's top, right and bottom edges.
+  const inset = 8;
   await expect
     .poll(async () => {
       const box = await dialog.boundingBox();
       return Math.round(box!.x + box!.width);
     })
-    .toBe(viewport.width);
+    .toBe(viewport.width - inset);
   const trayBox = await dialog.boundingBox();
-  expect(trayBox!.x + trayBox!.width).toBeCloseTo(viewport.width, 0);
-  expect(trayBox!.y).toBe(0);
-  expect(trayBox!.height).toBe(viewport.height);
+  expect(trayBox!.x + trayBox!.width).toBeCloseTo(viewport.width - inset, 0);
+  expect(trayBox!.y).toBe(inset);
+  expect(trayBox!.height).toBe(viewport.height - 2 * inset);
   expect(trayBox!.width).toBe(480);
   const information = dialog.getByRole('region', { name: 'File information' });
   await expect(information).toContainText('Text document');
@@ -334,21 +337,20 @@ try {
       }));
       // Keep actual download authorization and previewText handlers, including isolated main-process fetching.
       ipcMain.removeHandler('harbor:request');
-      ipcMain.handle('harbor:request', async (_event, input) => ({
-        ok: true,
-        data:
-          input.path === '/v1/downloads'
-            ? await (
-                await fetch(fixtureOrigin + '/v1/downloads', {
-                  method: 'POST',
-                  body: JSON.stringify(input.body),
-                })
-              ).json()
-            : {
-                items: input.path.includes('/children') ? fixtures : [],
-                nextCursor: null,
-              },
-      }));
+      ipcMain.handle('harbor:request', async (_event, input) => {
+        if (input.path !== '/v1/downloads')
+          return {
+            ok: true,
+            data: { items: input.path.includes('/children') ? fixtures : [], nextCursor: null },
+          };
+        const response = await fetch(fixtureOrigin + '/v1/downloads', {
+          method: 'POST',
+          body: JSON.stringify(input.body),
+        });
+        const body = await response.json();
+        // A refused request fails the way the app's own handler reports it.
+        return response.ok ? { ok: true, data: body } : { ok: false, error: body.error.message };
+      });
     },
     { fixtures: items, fixtureOrigin },
   );
