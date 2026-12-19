@@ -5,6 +5,9 @@ export type SyncIssueCode =
   | 'DRIVE_MISSING'
   | 'WRONG_DRIVE'
   | 'SHARE_UNAVAILABLE'
+  // A drive on this computer took too long to answer; unlike the others here, nothing is known
+  // to have changed on it, so a synced folder's records are kept.
+  | 'DRIVE_NOT_RESPONDING'
   // The folder is there but can't be read: its drive or share stopped answering.
   | 'FOLDER_UNAVAILABLE'
   | 'PERMISSION_DENIED'
@@ -142,6 +145,7 @@ export function folderState(root: SyncFolder, state: SyncRuntime, jobs: SyncJob[
   if (issues.some((issue) => issue.code === 'DRIVE_MISSING')) return 'Drive not connected';
   if (issues.some((issue) => issue.code === 'WRONG_DRIVE')) return 'Wrong drive';
   if (issues.some((issue) => issue.code === 'SHARE_UNAVAILABLE')) return 'Share unavailable';
+  if (issues.some((issue) => issue.code === 'DRIVE_NOT_RESPONDING')) return 'Drive not responding';
   if (issues.some((issue) => issue.code === 'FOLDER_MISSING')) return 'Folder unavailable';
   if (issues.some((issue) => issue.code === 'CONFLICT')) return 'Conflict';
   if (issues.length) return 'Action required';
@@ -210,12 +214,19 @@ export function syncRequirements(roots: SyncFolder[], state: SyncRuntime, jobs: 
   }
   return issues;
 }
+/**
+ * A network share mounted inside a folder stopped answering (see SyncEngine.onShare): only what
+ * is under that share waits, untouched, and the rest of the folder goes on.
+ */
+export const mountNotAnswering = (error: unknown) =>
+  typeof (error as { nestedMount?: unknown } | undefined)?.nestedMount === 'string';
 /** Folder problems that stop a whole folder until its drive, share or access is back. */
 export const FOLDER_UNAVAILABLE_CODES: readonly SyncIssueCode[] = [
   'FOLDER_MISSING',
   'DRIVE_MISSING',
   'WRONG_DRIVE',
   'SHARE_UNAVAILABLE',
+  'DRIVE_NOT_RESPONDING',
   'FOLDER_UNAVAILABLE',
   'PERMISSION_DENIED',
 ];
@@ -238,6 +249,9 @@ export function folderUnreadable(
 }
 export function syncIssueCode(error: unknown, item = false): SyncIssueCode {
   const code = (error as { code?: string })?.code;
+  // An error handled like another but shown as its own kind of problem names it here.
+  const shown = (error as { issueCode?: SyncIssueCode })?.issueCode;
+  if (shown) return shown;
   // A single missing file is not a missing sync folder.
   if (code === 'ENOENT' || code === 'ENOTDIR') return item ? 'SYNC_ERROR' : 'FOLDER_MISSING';
   if (

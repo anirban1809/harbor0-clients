@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   AlertCircle,
   Archive,
@@ -109,16 +109,37 @@ type Props = {
   /** After the backup is stopped, archived or removed, so the place lists catch up. */
   onChanged?: () => void;
 };
-async function collection<T>(api: ApiClient, url: string): Promise<T[]> {
+// How often the panel checks for news while a backup or restore is under way, and otherwise.
+const BUSY_POLL_MS = 30_000;
+const IDLE_POLL_MS = 120_000;
+// A running backup that hasn't saved a file for this long is treated as stalled, not busy.
+const STALLED_RUN_MS = 15 * 60_000;
+// A run can hold tens of thousands of files, so its list is read and shown this many at a time.
+const FILES_PAGE = 200;
+/**
+ * Reads a list page by page, starting at `cursor`, until at least `wanted` items have come or
+ * there are no more. `nextCursor` is where the next read would carry on, or null at the end.
+ */
+async function readPages<T>(
+  api: ApiClient,
+  url: string,
+  wanted: number,
+  cursor: string | null = null,
+): Promise<{ items: T[]; nextCursor: string | null }> {
   const items: T[] = [];
-  let cursor: string | undefined;
+  let next = cursor;
   do {
     const result = await api.request(
-      `${url}${cursor ? `${url.includes('?') ? '&' : '?'}cursor=${encodeURIComponent(cursor)}` : ''}`,
+      `${url}${next ? `${url.includes('?') ? '&' : '?'}cursor=${encodeURIComponent(next)}` : ''}`,
     );
     items.push(...result.items);
-    cursor = result.nextCursor ?? undefined;
-  } while (cursor);
+    next = result.nextCursor ?? null;
+  } while (next && items.length < wanted);
+  return { items, nextCursor: next };
+}
+/** Every item of a list. Runs and restores come in no particular order, so all are read. */
+async function collection<T>(api: ApiClient, url: string): Promise<T[]> {
+  const { items } = await readPages<T>(api, url, Infinity);
   return items;
 }
 function StatusBadge({ tone, children }: { tone: Tone; children: ReactNode }) {
@@ -163,8 +184,12 @@ export function BackupFolderPanel({ api, folderId, desktop, onChanged }: Props) 
   const [restores, setRestores] = useState<BackupRestore[]>([]);
   const [historyFor, setHistoryFor] = useState('');
   const [run, setRun] = useState<BackupRun | null>(null);
+  // The open run's files read so far, where reading carries on, and how many are shown.
   const [entries, setEntries] = useState<BackupEntry[]>([]);
   const [entriesFor, setEntriesFor] = useState('');
+  const [entriesCursor, setEntriesCursor] = useState<string | null>(null);
+  const [filesShown, setFilesShown] = useState(FILES_PAGE);
+  const [moreLoading, setMoreLoading] = useState(false);
   const [restore, setRestore] = useState<{
     itemId: string;
     versionId: string;
@@ -175,7 +200,13 @@ export function BackupFolderPanel({ api, folderId, desktop, onChanged }: Props) 
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  // `refresh` reads everything again (after an action, or Try again). The poll counters are
+  // moved on by the timer below: the folder itself on every poll, its history and the open
+  // run's files only when they may have changed.
   const [refresh, setRefresh] = useState(0);
+  const [poll, setPoll] = useState(0);
+  const [historyPoll, setHistoryPoll] = useState(0);
+  const [filesPoll, setFilesPoll] = useState(0);
   const local = desktop?.roots.find((r) => r.remoteId === folderId);
   const removed = root?.state === 'REMOVED';
   // The source computer knows about an archive in progress before the cloud copy is sealed.
@@ -198,11 +229,62 @@ export function BackupFolderPanel({ api, folderId, desktop, onChanged }: Props) 
     return () => {
       active = false;
     };
-  }, [api, folderId, refresh]);
+  }, [api, folderId, refresh, poll]);
+  // Something is under way: a backup run that saved a file lately, a restore this computer is
+  // about to make, or a backup, restore or archive on this computer. A run left running by a
+  // computer that went away, or a restore waiting for one that is offline, doesn't count.
+  const working =
+    runs.some(
+      (r) =>
+        r.state === 'RUNNING' &&
+        Date.now() - new Date(r.lastSavedAt ?? r.startedAt).getTime() < STALLED_RUN_MS,
+    ) ||
+    (!!local && restores.some((r) => r.state === 'PENDING')) ||
+    local?.progress !== undefined ||
+    !!local?.checking ||
+    !!local?.restoring ||
+    (!!local?.archive && local.archive !== 'archived');
+  // On this computer the app's own status shows a backup's progress, so the history only needs
+  // reading again on a poll while it is open. Elsewhere the history is where progress comes from.
+  const pollHistory = useRef(false);
+  pollHistory.current = historyOpen || !local;
+  // An open run's files are read again only while that run is still saving files.
+  const openRunState = runs.find((r) => r.id === run?.id)?.state;
+  const pollFiles = useRef(false);
+  pollFiles.current = openRunState === 'RUNNING';
+  // Check for news only while the window is in view: every 30 s while something is under way,
+  // every 2 minutes otherwise. A window brought back into view catches up at once.
   useEffect(() => {
-    const timer = setInterval(() => setRefresh((value) => value + 1), 15000);
-    return () => clearInterval(timer);
-  }, []);
+    const wait = working ? BUSY_POLL_MS : IDLE_POLL_MS;
+    let polledAt = Date.now();
+    const check = () => {
+      if (document.visibilityState !== 'visible') return;
+      polledAt = Date.now();
+      setPoll((value) => value + 1);
+      if (pollHistory.current) setHistoryPoll((value) => value + 1);
+      if (pollFiles.current) setFilesPoll((value) => value + 1);
+    };
+    const timer = setInterval(check, wait);
+    const shown = () => {
+      if (Date.now() - polledAt >= wait) check();
+    };
+    document.addEventListener('visibilitychange', shown);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', shown);
+    };
+  }, [working]);
+  // When a backup, restore or archive on this computer starts or ends, read the history again
+  // so its runs and the last backup time are up to date.
+  const localPhase = local
+    ? `${local.progress !== undefined}:${!!local.checking}:${!!local.restoring}:${local.archive ?? ''}`
+    : '';
+  const shownPhase = useRef(localPhase);
+  useEffect(() => {
+    if (shownPhase.current === localPhase) return;
+    shownPhase.current = localPhase;
+    setRefresh((value) => value + 1);
+  }, [localPhase]);
   useEffect(() => {
     if (!message) return;
     const timer = setTimeout(() => setMessage(''), 8000);
@@ -245,15 +327,30 @@ export function BackupFolderPanel({ api, folderId, desktop, onChanged }: Props) 
     return () => {
       active = false;
     };
-  }, [api, rootId, refresh]);
+  }, [api, rootId, refresh, historyPoll]);
+  // An open run's files are read when it is opened, again while it is still running, and once
+  // more when it finishes. Only as many as are shown are read.
   const runId = run?.id;
+  const openRun = useRef(runId);
+  openRun.current = runId;
+  // The list is read two ways: afresh from its start (below), and onwards from where it ends
+  // (Show more). Each read takes a number as it starts, and only the one started last may
+  // change the list. Otherwise a refresh that began before Show more finished put the shorter
+  // list back, or Show more added to a list that a refresh had just replaced.
+  const filesRead = useRef(0);
+  // How many files Show more is fetching up to, so a refresh during it reads that many too.
+  const moreWanted = useRef(0);
+  const filesWanted = useRef(filesShown);
+  filesWanted.current = Math.max(filesShown, moreWanted.current);
   useEffect(() => {
     let active = true;
     if (!runId || !rootId) return;
-    collection<BackupEntry>(api, `/v1/backups/${rootId}/runs/${runId}/files`)
+    const read = ++filesRead.current;
+    readPages<BackupEntry>(api, `/v1/backups/${rootId}/runs/${runId}/files`, filesWanted.current)
       .then((result) => {
-        if (!active) return;
-        setEntries(result);
+        if (!active || read !== filesRead.current) return;
+        setEntries(result.items);
+        setEntriesCursor(result.nextCursor);
         setEntriesFor(runId);
       })
       .catch((e) => {
@@ -262,7 +359,7 @@ export function BackupFolderPanel({ api, folderId, desktop, onChanged }: Props) 
     return () => {
       active = false;
     };
-  }, [api, runId, rootId, refresh]);
+  }, [api, runId, rootId, refresh, filesPoll, openRunState]);
   if (!root) return null;
   // Only show loading placeholders when the folder changes, never on background refreshes.
   const historyLoading = historyFor !== root.id;
@@ -309,6 +406,39 @@ export function BackupFolderPanel({ api, folderId, desktop, onChanged }: Props) 
       () => (!saved ? '' : desktop ? `Saved a copy of ${name}.` : `Downloading a copy of ${name}.`),
     );
   };
+  /** Shows the open run's next files, reading more of them first when needed. */
+  async function showMoreFiles() {
+    const wanted = filesShown + FILES_PAGE;
+    const forRun = runId;
+    if (forRun && rootId && entries.length < wanted && entriesCursor) {
+      setMoreLoading(true);
+      const read = ++filesRead.current;
+      moreWanted.current = filesWanted.current = wanted;
+      try {
+        const more = await readPages<BackupEntry>(
+          api,
+          `/v1/backups/${rootId}/runs/${forRun}/files`,
+          wanted - entries.length,
+          entriesCursor,
+        );
+        // Another run was opened while these were read.
+        if (openRun.current !== forRun) return;
+        // A refresh began meanwhile: it reads this many files itself, from the start, and the
+        // list is its to set. These would be added to a list it has replaced, or is about to.
+        if (read === filesRead.current) {
+          setEntries((previous) => [...previous, ...more.items]);
+          setEntriesCursor(more.nextCursor);
+        }
+      } catch (e) {
+        setError((e as Error).message);
+        return;
+      } finally {
+        moreWanted.current = 0;
+        setMoreLoading(false);
+      }
+    }
+    setFilesShown(wanted);
+  }
   function versionActions(itemId: string, versionId: string, name: string, createdAt: string) {
     return (
       <div className="backup-actions">
@@ -778,7 +908,10 @@ export function BackupFolderPanel({ api, folderId, desktop, onChanged }: Props) 
           <div className="backup-run" key={value.id}>
             <button
               aria-expanded={run?.id === value.id}
-              onClick={() => setRun(run?.id === value.id ? null : value)}
+              onClick={() => {
+                setRun(run?.id === value.id ? null : value);
+                setFilesShown(FILES_PAGE);
+              }}
             >
               <Archive size={18} aria-hidden="true" />
               <span className="list-row-text">
@@ -805,22 +938,35 @@ export function BackupFolderPanel({ api, folderId, desktop, onChanged }: Props) 
                 ) : !entries.length ? (
                   <p>No files were saved in this backup.</p>
                 ) : (
-                  entries.map((entry) => (
-                    <div className="list-row" key={`${entry.itemId}-${entry.versionId}`}>
-                      <span className="list-row-text">
-                        <strong>{entry.relativePath}</strong>
-                        <small>
-                          {fileSize(entry.sizeBytes)} · Edited {date(entry.modifiedAt)}
-                        </small>
-                      </span>
-                      {versionActions(
-                        entry.itemId,
-                        entry.versionId,
-                        entry.relativePath.split('/').at(-1)!,
-                        entry.savedAt,
-                      )}
-                    </div>
-                  ))
+                  <>
+                    {entries.slice(0, filesShown).map((entry) => (
+                      <div className="list-row" key={`${entry.itemId}-${entry.versionId}`}>
+                        <span className="list-row-text">
+                          <strong>{entry.relativePath}</strong>
+                          <small>
+                            {fileSize(entry.sizeBytes)} · Edited {date(entry.modifiedAt)}
+                          </small>
+                        </span>
+                        {versionActions(
+                          entry.itemId,
+                          entry.versionId,
+                          entry.relativePath.split('/').at(-1)!,
+                          entry.savedAt,
+                        )}
+                      </div>
+                    ))}
+                    {(entries.length > filesShown || entriesCursor) && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        style={{ justifySelf: 'start', marginTop: 8 }}
+                        disabled={moreLoading}
+                        onClick={() => void showMoreFiles()}
+                      >
+                        {moreLoading ? 'Loading…' : 'Show more'}
+                      </Button>
+                    )}
+                  </>
                 )}
               </div>
             )}

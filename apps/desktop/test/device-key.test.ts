@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Journal } from '../src/journal';
-import { DeviceKey, type Sealer } from '../src/device-key';
+import { DeviceKey, DeviceKeyUnreadable, type Sealer } from '../src/device-key';
 import { verifyDeviceProof } from '../../backend/src/device-identity';
 
 let root: string;
@@ -46,16 +46,51 @@ it('keeps an existing installation ID so the server can pin the new key to it', 
   journal.close();
 });
 
-it('starts a new identity when the sealed key can no longer be opened', () => {
-  const journal = new Journal(file);
+it('keeps the saved key and identity when the keychain can no longer open it', () => {
+  let journal = new Journal(file);
   const original = DeviceKey.load(journal, sealer);
-  const replaced = DeviceKey.load(journal, {
+  const publicId = original.devicePublicId;
+  const sealed = journal.get<string>('deviceKey');
+  const lockedOut: Sealer = {
     ...sealer,
     open: () => {
       throw new Error('Keychain entry is gone');
     },
-  });
+  };
+  expect(() => DeviceKey.load(journal, lockedOut)).toThrow(DeviceKeyUnreadable);
+  expect(journal.get<string>('deviceKey')).toBe(sealed);
+  expect(journal.devicePublicId()).toBe(publicId);
+  journal.close();
+  // Once the right keychain is back, the same identity opens again.
+  journal = new Journal(file);
+  const again = DeviceKey.load(journal, sealer);
+  expect(again.fingerprint).toBe(original.fingerprint);
+  expect(again.devicePublicId).toBe(publicId);
+  journal.close();
+});
+
+it('starts a new identity only when asked to replace an unreadable key', () => {
+  const journal = new Journal(file);
+  const original = DeviceKey.load(journal, sealer);
+  const replaced = DeviceKey.load(
+    journal,
+    {
+      ...sealer,
+      open: () => {
+        throw new Error('Keychain entry is gone');
+      },
+    },
+    { replace: true },
+  );
   expect(replaced.fingerprint).not.toBe(original.fingerprint);
   expect(replaced.devicePublicId).toBe(replaced.fingerprint);
+  journal.close();
+});
+
+it('leaves a readable key alone even when asked to replace one', () => {
+  const journal = new Journal(file);
+  const original = DeviceKey.load(journal, sealer);
+  const again = DeviceKey.load(journal, sealer, { replace: true });
+  expect(again.fingerprint).toBe(original.fingerprint);
   journal.close();
 });

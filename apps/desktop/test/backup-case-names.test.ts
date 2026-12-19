@@ -26,6 +26,67 @@ it('names an alias after the file, before its extension', () => {
   expect(caseAlias('.hidden')).toBe('.hidden (Case Conflict)');
 });
 
+it('finds a file’s cloud copy by its name in one request, not by listing its whole folder', async () => {
+  // A cloud folder of 1,000 files, listed 100 at a time.
+  const files: DriveItem[] = Array.from({ length: 1000 }, (_, n) => ({
+    id: `id-${n}`,
+    name: `file-${n}.bin`,
+    normalizedName: `file-${n}.bin`,
+    type: 'FILE',
+  })) as DriveItem[];
+  // One of them is kept under another name than its own: "REPORT.pdf" beside "report.pdf".
+  files.push(
+    { id: 'lower', name: 'report.pdf', normalizedName: 'report.pdf', type: 'FILE' } as DriveItem,
+    {
+      id: 'upper',
+      name: 'REPORT (Case Conflict).pdf',
+      normalizedName: 'report (case conflict).pdf',
+      sourceName: 'REPORT.pdf',
+      type: 'FILE',
+    } as DriveItem,
+  );
+  const calls = { lookup: 0, list: 0 };
+  const api = new ApiClient(async (url) => {
+    const lookup = /\/lookup\?name=(.*)$/.exec(url);
+    if (lookup) {
+      calls.lookup++;
+      const wanted = decodeURIComponent(lookup[1]).toLowerCase();
+      const item = files.find((file) => file.normalizedName === wanted);
+      if (!item) throw new ApiError('ITEM_NOT_FOUND', 'Item was not found.', 404);
+      return { item };
+    }
+    calls.list++;
+    const from = Number(/cursor=(\d+)/.exec(url)?.[1] ?? 0);
+    return {
+      items: files.slice(from, from + 100),
+      nextCursor: from + 100 < files.length ? String(from + 100) : null,
+    };
+  });
+  const journal = new Journal(':memory:');
+  const engine = new SyncEngine(api, journal, 'device', () => {}) as unknown as {
+    child: (parentId: string | null, name: string, backup?: boolean) => Promise<DriveItem>;
+  };
+  // Every file of a backup asks: 300 files already there, 300 new ones.
+  for (let n = 0; n < 300; n++) {
+    expect((await engine.child('folder', `file-${n}.bin`, true))?.id).toBe(`id-${n}`);
+    expect(await engine.child('folder', `new-${n}.bin`, true)).toBeUndefined();
+  }
+  expect(calls.lookup).toBe(600);
+  // The folder was listed once (11 pages), for the copies kept under another name.
+  expect(calls.list).toBe(11);
+  // Those are still found by the name they have on the computer, and the other by its own.
+  expect((await engine.child('folder', 'REPORT.pdf', true))?.id).toBe('upper');
+  expect((await engine.child('folder', 'report.pdf', true))?.id).toBe('lower');
+  // A name taken only in other capitals answers with the item that holds it.
+  expect((await engine.child('folder', 'Report.pdf', true))?.id).toBe('lower');
+  expect(calls.list).toBe(11);
+  // A synced folder keeps nothing under another name, so it is never listed for this.
+  expect((await engine.child('other', 'FILE-7.bin'))?.id).toBe('id-7');
+  expect(await engine.child('other', 'none.bin')).toBeUndefined();
+  expect(calls.list).toBe(11);
+  journal.close();
+});
+
 it('backs up files and folders whose names differ only in case, and restores each to its name', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'harbor-backup-case-'));
   const journal = new Journal(':memory:');

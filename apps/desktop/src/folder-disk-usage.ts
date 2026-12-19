@@ -27,19 +27,48 @@ export async function folderDiskUsage(directory: string, excluded: string[] = []
   return bytes;
 }
 
-/** Status requests never wait for a filesystem scan; each folder refreshes at most once a minute. */
+// A folder is measured again no sooner than this after the last time, and no sooner than this
+// many times as long as that measuring took: a folder of half a million files that takes half a
+// minute to walk is walked every ten minutes at most, not for half of every minute.
+const MEASURE_EVERY_MS = 60_000;
+const MEASURE_COST_FACTOR = 20;
+
+/**
+ * Status requests never wait for a filesystem scan. A folder is measured when first asked about,
+ * and again only once something in it has changed (`revision` differs from when it was last
+ * measured) and enough time has passed. An idle folder is never walked again: before, every
+ * synced folder was walked in full once a minute for as long as the window was open.
+ */
 export class FolderDiskUsageCache {
-  private entries = new Map<string, { bytes?: number | null; checked: number; pending: boolean }>();
-  read(directory: string, excluded: string[] = []): number | null | undefined {
+  private entries = new Map<
+    string,
+    {
+      bytes?: number | null;
+      checked: number;
+      took: number;
+      pending: boolean;
+      revision?: number;
+    }
+  >();
+  /** `revision`: see Journal.revision. Left out, the folder counts as changed every time. */
+  read(directory: string, excluded: string[] = [], revision?: number): number | null | undefined {
     const key = JSON.stringify([directory, excluded]);
     let entry = this.entries.get(key);
     if (!entry) {
-      entry = { checked: 0, pending: false };
+      entry = { checked: 0, took: 0, pending: false };
       this.entries.set(key, entry);
     }
-    if (!entry.pending && Date.now() - entry.checked >= 60_000) {
+    const wait = Math.max(MEASURE_EVERY_MS, entry.took * MEASURE_COST_FACTOR);
+    const changed =
+      !entry.checked ||
+      revision === undefined ||
+      revision !== entry.revision ||
+      // Not there or unreadable last time: looked at again, as it may be back.
+      entry.bytes === null;
+    if (!entry.pending && changed && Date.now() - entry.checked >= wait) {
       entry.pending = true;
       const current = entry;
+      const started = Date.now();
       void folderDiskUsage(directory, excluded)
         .then((bytes) => {
           current.bytes = bytes;
@@ -49,6 +78,9 @@ export class FolderDiskUsageCache {
         })
         .finally(() => {
           current.checked = Date.now();
+          current.took = current.checked - started;
+          // What was known when the walk began: a change during it is measured next time.
+          current.revision = revision;
           current.pending = false;
         });
     }

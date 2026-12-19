@@ -1,3 +1,4 @@
+import './thread-pool';
 import { fetchTextPreview } from '../../../packages/api-client/src/preview';
 import {
   app,
@@ -29,7 +30,8 @@ import { apiDrive } from './drive-dav-api';
 import { budgeted, foreground, RequestBudget } from './request-budget';
 import { Journal, type Root } from './journal';
 import { AccountProfiles } from './account-profiles';
-import { DeviceKey } from './device-key';
+import { tidyJournals, type TidyProgress } from './journal-tidy';
+import { DeviceKey, DeviceKeyUnreadable } from './device-key';
 import { SyncEngine } from './sync';
 import { applyTrayOnly, readTrayOnly, trayOnlySupported, writeTrayOnly } from './tray-only';
 import { parseBackupSettings, readBackupSettings, writeBackupSettings } from './backup-settings';
@@ -51,6 +53,9 @@ import {
   uploadFile,
   downloadFile,
   downloadFolderZip,
+  withCancel,
+  throwIfCancelled,
+  readWithin,
   transferKeys,
   type UploadState,
 } from './transfers';
@@ -73,11 +78,12 @@ import {
   syncLinkWraps,
 } from '../../web/lib/e2ee-links';
 import { migrationFlags, publicLinkSchema, type DriveItem } from '@harbor/contracts';
-import { contained, numberedName, safeSegment, safeParents } from './paths';
+import { contained, numberedName, safeSegment, safeParents, setPrivateFolders } from './paths';
 import type { FileUpload } from '../../web/lib/upload-activity';
 import { appExecutable, prepareAppEnvironment } from './app-environment';
 import { DesktopSession, isSessionError, requestRenewal } from './session';
 import {
+  deviceKeyProblem,
   keychainProblem,
   readSavedSession,
   removeSealed,
@@ -109,6 +115,8 @@ import {
 import { isWebdavKeyRequest } from './webdav-cli';
 import { DavHost } from './dav-host';
 import { McpHost } from './mcp-host';
+import { RestartBackoff } from './restart-backoff';
+import { ownFolders } from './own-folders';
 import type { ToolActivity } from './mcp-tools';
 import { MCP_PATH } from './mcp-access';
 import {
@@ -181,12 +189,33 @@ function showWindow() {
 }
 let journal: Journal;
 let profiles: AccountProfiles;
+// Settles once the journals are tidied and opened; nothing reads an account's journal before.
+let profilesReady: Promise<void> = new Promise(() => {});
 let accountReady = false;
 let authTransition = false;
 // Set while the session saved in the keychain is restored at startup.
 let restoringSession = false;
+// What the startup tidy of the journals is doing, while it runs (see tidyJournals).
+let tidying: TidyProgress | undefined;
+// The keychain couldn't open this computer's saved key at the last sign-in. The key is kept, and
+// the sign-in page explains what to do.
+let deviceKeyUnreadable = false;
+// The person chose to set this computer up as new; the next sign-in replaces the unreadable key.
+let replaceDeviceKey = false;
+const TIDY_SHOWN_AFTER_MS = 1000;
 let stoppingSync: Promise<void> = Promise.resolve();
 const operations = new Set<Promise<unknown>>();
+// Ends the uploads and downloads someone started by hand when the account changes. Signing out
+// waits for everything in `operations`, which for a large upload or a ZIP download could be
+// hours; ended, they stop at once, and an upload goes on from where it was the next time the
+// same file is chosen. Each of these requests keeps the signal it started with for all its
+// files, so none of them carries on under the next account.
+let handTransfers = new AbortController();
+const HAND_TRANSFERS = new Set(['upload', 'resolveUploads', 'download']);
+// How long signing out, switching account or restarting for an update waits for sync to stop. A
+// pass can be stuck for good on a drive that stopped answering; the engine is not used again
+// after these, so whatever is left of the pass ends by itself as soon as it gets an answer.
+const ENGINE_STOP_WAIT_MS = 15_000;
 let engine: SyncEngine | undefined;
 let quitting = false;
 let updater: Updater | undefined;
@@ -236,8 +265,16 @@ const webdav = new DavHost({
   onExit(reason) {
     webdavError = reason;
     void disconnectWebdav().then(sendWebdav);
+    // Its thread ended by itself (a crash): started again, as apps pointed at its address
+    // expect it there whenever harbor0 runs. Before, it stayed off until the app was restarted.
+    clearTimeout(webdavRetryTimer);
+    webdavRetryTimer = setTimeout(() => {
+      if (webdavSettings.enabled && accountReady && !webdav.running && !quitting)
+        void webdavTask(startWebdav);
+    }, webdavRestarts.next());
   },
 });
+const webdavRestarts = new RestartBackoff();
 let webdavPasswordShown: string | undefined;
 let webdavMountSecret: string | undefined;
 /** The server as a drive in Finder or File Explorer, while connected. */
@@ -367,6 +404,7 @@ async function startWebdav() {
       listingTtlMs: 60_000,
       port,
       tempDir: webdavCacheDir(port),
+      tempDirIsOwn: true,
     });
     webdavError = null;
     webdavReconnectTried = false;
@@ -429,8 +467,15 @@ const mcp = new McpHost({
   onExit(reason) {
     mcpError = reason;
     void sendMcp();
+    // As for the WebDAV server: a thread that ended by itself is started again.
+    clearTimeout(mcpRetryTimer);
+    mcpRetryTimer = setTimeout(() => {
+      if (mcpSettings.enabled && accountReady && !mcp.running && !quitting) void mcpTask(startMcp);
+    }, mcpRestarts.next());
   },
 });
+const mcpRestarts = new RestartBackoff();
+let mcpRetryTimer: ReturnType<typeof setTimeout> | undefined;
 function mcpTask<T>(task: () => Promise<T>) {
   const run = mcpQueue.then(task, task);
   mcpQueue = run.catch(() => {});
@@ -464,6 +509,7 @@ async function sendMcp() {
   send('harbor:mcp', await mcpView());
 }
 async function stopMcp() {
+  clearTimeout(mcpRetryTimer);
   await mcp.stop();
 }
 async function startMcp() {
@@ -693,11 +739,27 @@ function sendEngineStatus(activeJournal: Journal, state: SyncRuntime) {
 async function connected() {
   e2eeBlocked = false;
   const { user } = await api.me();
+  await profilesReady;
   journal = profiles.select(user.id);
-  const deviceKey = DeviceKey.load(journal, {
-    seal: (value) => safeStorage.encryptString(value).toString('base64'),
-    open: (sealed) => safeStorage.decryptString(Buffer.from(sealed, 'base64')),
-  });
+  let deviceKey: DeviceKey;
+  try {
+    deviceKey = DeviceKey.load(
+      journal,
+      {
+        seal: (value) => safeStorage.encryptString(value).toString('base64'),
+        open: (sealed) => safeStorage.decryptString(Buffer.from(sealed, 'base64')),
+      },
+      { replace: replaceDeviceKey },
+    );
+  } catch (error) {
+    if (error instanceof DeviceKeyUnreadable) {
+      deviceKeyUnreadable = true;
+      throw new DeviceKeyUnreadable(deviceKeyProblem());
+    }
+    throw error;
+  }
+  deviceKeyUnreadable = false;
+  replaceDeviceKey = false;
   const { challenge }: { challenge: string } = await api.request('/v1/auth/session/challenge', {
     method: 'POST',
   });
@@ -730,7 +792,7 @@ async function connected() {
   }
   journal.set('publicId', response.device.devicePublicId);
   accountId = user.id;
-  await engine?.stop();
+  await engine?.stop(ENGINE_STOP_WAIT_MS);
   const activeJournal = journal;
   engine = new SyncEngine(
     api,
@@ -863,6 +925,7 @@ else {
 // The login page uses these, so they work without an account.
 const signedOutChannels = new Set([
   'status',
+  'setUpAsNewComputer',
   'openAccountPage',
   'loginMethod',
   'updateStatus',
@@ -941,13 +1004,18 @@ function ipc(name: string, schema: z.ZodType, handler: (input: any) => Promise<u
           throw new Error('Sign out before using another account.');
         authTransition = true;
         ownsTransition = true;
-        // Old requests and sync work must finish before credentials or journals change.
+        // Old requests and sync work must finish before credentials or journals change. The
+        // long ones (uploads and downloads started by hand) are ended, not waited for.
+        handTransfers.abort(new DOMException('Signed out before this finished.', 'AbortError'));
+        handTransfers = new AbortController();
         await Promise.allSettled([...operations]);
         await stoppingSync;
       } else if (!signedOutChannels.has(name) && (authTransition || !accountReady)) {
         throw new Error('Sign in before continuing.');
       }
-      operation = handler(parsed);
+      operation = HAND_TRANSFERS.has(name)
+        ? withCancel(handTransfers.signal, () => handler(parsed))
+        : handler(parsed);
       if (!authentication) operations.add(operation);
       return { ok: true, data: await operation };
     } catch (e) {
@@ -1029,6 +1097,9 @@ protocol.registerSchemesAsPrivileged([
 app
   .whenReady()
   .then(async () => {
+    // A second copy is on its way out (see the single-instance lock above); it must not touch
+    // the journals the first has open, least of all to tidy them.
+    if (!app.hasSingleInstanceLock()) return;
     protocol.handle(MEDIA_SCHEME, async (request) => {
       const target = mediaTarget(request.url);
       if (!target || !accountReady) return new Response(null, { status: 404 });
@@ -1045,8 +1116,47 @@ app
     void rm(STAGED_UPLOADS, { recursive: true, force: true }).catch(() => {});
     // AI apps already set up keep running this copy; an update brings a new one.
     if (process.platform === 'win32' && app.isPackaged) windowsMcpBridge();
-    profiles = new AccountProfiles(app.getPath('userData'), apiUrl);
     journal = new Journal(':memory:');
+    // harbor0's own data is never synced or backed up, even inside a chosen folder.
+    const own = ownFolders({
+      platform: process.platform,
+      userData: app.getPath('userData'),
+      temp: [app.getPath('temp')],
+      localAppData: process.env.LOCALAPPDATA,
+    });
+    setPrivateFolders(own.folders, own.prefixes);
+    // An overgrown journal can take minutes to tidy, so that happens on a worker thread while the
+    // window opens; the journals are opened, on this thread, only once it is done.
+    // A tidy that takes more than a moment is shown in the window, step by step.
+    let tidyShown = false;
+    const showTidy = setTimeout(() => {
+      tidyShown = true;
+      if (tidying) send('harbor:tidying', tidying);
+    }, TIDY_SHOWN_AFTER_MS);
+    profilesReady = tidyJournals(
+      app.getPath('userData'),
+      path.join(__dirname, 'journal-tidy-worker.cjs'),
+      (progress) => {
+        tidying = progress;
+        if (tidyShown) send('harbor:tidying', progress);
+      },
+    ).then((results) => {
+      clearTimeout(showTidy);
+      tidying = undefined;
+      if (tidyShown) send('harbor:tidying', null);
+      for (const result of results)
+        if (result.error || result.removedChanges)
+          console.log(JSON.stringify({ event: 'journal_tidied', ...result }));
+      profiles = new AccountProfiles(app.getPath('userData'), apiUrl);
+    });
+    // A journal that cannot be opened ends the app, as it did when it was opened right here;
+    // otherwise every sign-in would fail with the same error until a restart.
+    profilesReady.catch((error) => {
+      console.error(
+        JSON.stringify({ event: 'desktop_start_failed', message: (error as Error).message }),
+      );
+      app.quit();
+    });
     // Before the window opens, so the Dock icon or taskbar button doesn't appear first.
     trayOnly = trayOnlySupported(process.platform) && (await readTrayOnly(trayOnlyFile()));
     if (trayOnly) await applyTrayOnly({ platform: process.platform, dock: app.dock }, true);
@@ -1177,30 +1287,37 @@ app
           if (!isSessionError(error)) send('harbor:error', (error as Error).message);
         }
       }
+      const sync = engine ? statusView(journal, engine.state) : undefined;
       return {
         configured,
         configurationError,
         keychainProblem: keychainProblem(),
+        deviceKeyProblem: deviceKeyUnreadable ? deviceKeyProblem() : null,
+        replaceDeviceKey,
         accountLinks: Boolean(webUrl),
         notificationError,
         development,
         signedIn: session.signedIn && accountReady,
         signedOutReason,
         restoring: restoringSession,
+        tidying: tidying ?? null,
         live: live?.connected ?? false,
         e2ee: accountReady ? e2eeView() : null,
         roots: (accountReady ? journal.roots() : []).map((r) => ({
           ...r,
           ...journal.fileCounts(r.id),
           diskSizeBytes:
-            r.mode === 'sync' ? folderDiskUsage.read(r.localPath, r.excluded) : undefined,
+            r.mode === 'sync'
+              ? folderDiskUsage.read(r.localPath, r.excluded, journal.revision(r.id))
+              : undefined,
           localPathDisplayName: path.basename(r.localPath),
           localPathDisplay: r.localPath.startsWith(os.homedir() + path.sep)
             ? '~' + r.localPath.slice(os.homedir().length)
             : r.localPath,
         })),
-        sync: engine ? statusView(journal, engine.state) : { message: 'Sign in to start syncing' },
-        jobs: accountReady ? journal.jobSummary() : [],
+        sync: sync ?? { message: 'Sign in to start syncing' },
+        // The same summary the sync view just read, rather than reading it twice.
+        jobs: accountReady ? (sync?.jobs ?? journal.jobSummary()) : [],
         deviceName: journal.get('deviceName') ?? os.hostname(),
         deviceId: accountReady ? journal.get('deviceId') : undefined,
         accountId: accountReady ? journal.get('accountId') : null,
@@ -1224,6 +1341,13 @@ app
       });
       return { response, data: (await response.json()) as any };
     };
+    // Only after the keychain couldn't open the saved key, and only by the person's choice: the
+    // next sign-in gives this computer a new identity. Its old backups stay in the cloud.
+    ipc('setUpAsNewComputer', z.undefined(), async () => {
+      if (!deviceKeyUnreadable) throw new Error('This computer’s saved identity opens normally.');
+      replaceDeviceKey = true;
+      return { ok: true };
+    });
     /** Stores the tokens of a finished sign-in and connects this computer's account. */
     const finishSignIn = async (data: any) => {
       await session.signIn(data);
@@ -1752,6 +1876,7 @@ app
         );
         let failed = 0;
         for (const { upload, path: filename, parentId } of chosen) {
+          throwIfCancelled();
           const report = (change: Partial<FileUpload>) =>
             sendProgress([Object.assign(upload, change)]);
           try {
@@ -1839,7 +1964,9 @@ app
         }
         const sizes: number[] = [];
         for (const { path: filename } of files) {
-          const info = await stat(filename);
+          // A file on a drive that stopped answering fails here instead of holding the request,
+          // and with it any later sign-out, for ever.
+          const info = await readWithin(stat(filename));
           if (!info.isFile()) throw new Error('Only files can be uploaded.');
           sizes.push(info.size);
         }
@@ -1872,6 +1999,8 @@ app
         // that can't be created fails every file in it without retrying.
         const folderIds = new Map<string, Promise<string>>();
         for (const [i, { path: filename, folders }] of files.entries()) {
+          // Signed out part way: the files not yet started are not started.
+          throwIfCancelled();
           const upload = uploads[i];
           const report = (change: Partial<FileUpload>) =>
             sendProgress([Object.assign(upload, change)]);
@@ -2065,7 +2194,7 @@ app
       // Sync stops cleanly first so the journal is saved before the app is replaced.
       quit: async () => {
         quitting = true;
-        await engine?.stop();
+        await engine?.stop(ENGINE_STOP_WAIT_MS);
         setImmediate(() => app.quit());
       },
     });
@@ -2283,7 +2412,7 @@ app
       return { locked: true };
     });
     ipc('logout', z.undefined(), async () => {
-      await engine?.stop();
+      await engine?.stop(ENGINE_STOP_WAIT_MS);
       await migrations?.stop();
       await webdavTask(revokeWebdavKey);
       // Signing out removes this computer's copy of the encryption key, here and on the server.
@@ -2338,8 +2467,14 @@ app
             await connected();
             signedIn();
           } catch (error) {
-            if (error instanceof SyntaxError || isSessionError(error)) await session.invalidate();
-            else again = true;
+            if (error instanceof DeviceKeyUnreadable) {
+              // Trying again can't help until the keychain is fixed; the sign-in page says so.
+              await session.invalidate();
+            } else if (error instanceof SyntaxError || isSessionError(error)) {
+              await session.invalidate();
+            } else {
+              again = true;
+            }
           } finally {
             authTransition = false;
           }
@@ -2378,10 +2513,16 @@ app
         signedIn();
       }
     } catch (error) {
-      if (error instanceof SyntaxError || isSessionError(error)) await session.invalidate();
-      // Missing or unreadable credentials leave the app on its login page.
-      // Network failures preserve the saved session, which is tried again.
-      else retryRestore(0);
+      if (error instanceof DeviceKeyUnreadable) {
+        // Trying again can't help until the keychain is fixed; the sign-in page says so.
+        await session.invalidate();
+      } else if (error instanceof SyntaxError || isSessionError(error)) {
+        await session.invalidate();
+      } else {
+        // Missing or unreadable credentials leave the app on its login page.
+        // Network failures preserve the saved session, which is tried again.
+        retryRestore(0);
+      }
     } finally {
       authTransition = false;
       if (restoringSession) {

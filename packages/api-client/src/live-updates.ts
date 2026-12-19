@@ -16,6 +16,10 @@ type Options = {
 export const LIVE_PING_MS = 5 * 60_000;
 const RETRY_MIN = 1000;
 const RETRY_MAX = 60_000;
+// A connection counts as working once it has stayed open this long; only then does the next
+// reconnect start from the shortest wait again. A server that accepts connections and drops
+// them at once would otherwise be asked for a new one about every second, for ever.
+const STABLE_MS = 30_000;
 // When the server has no live updates configured, polling covers everything; ask rarely.
 const UNAVAILABLE_RETRY = 10 * 60_000;
 
@@ -25,6 +29,7 @@ export class LiveUpdates {
   private socket?: Socket;
   private stopped = true;
   private attempts = 0;
+  private openedAt = 0;
   private retryTimer?: ReturnType<typeof setTimeout>;
   private pingTimer?: ReturnType<typeof setInterval>;
   constructor(private options: Options) {}
@@ -58,6 +63,8 @@ export class LiveUpdates {
   private retry(delay?: number) {
     this.close();
     if (this.stopped || this.retryTimer) return;
+    if (this.openedAt && Date.now() - this.openedAt >= STABLE_MS) this.attempts = 0;
+    this.openedAt = 0;
     const backoff = Math.min(RETRY_MAX, RETRY_MIN * 2 ** this.attempts++);
     // Jitter keeps many clients from reconnecting at the same instant after an outage.
     this.retryTimer = setTimeout(
@@ -92,7 +99,7 @@ export class LiveUpdates {
     }
     this.socket = socket;
     socket.onopen = () => {
-      this.attempts = 0;
+      this.openedAt = Date.now();
       this.setConnected(true);
       this.pingTimer = setInterval(() => {
         try {

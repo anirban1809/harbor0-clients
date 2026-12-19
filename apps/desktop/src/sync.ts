@@ -25,6 +25,7 @@ import {
   folderUnreadable,
   fullBelow,
   stickyIssue,
+  mountNotAnswering,
   storageFullNow,
   storageNeed,
   syncIssueCode,
@@ -38,6 +39,8 @@ import { watchTree, type TreeWatcher } from './local-watcher';
 import {
   findVolume,
   isNetwork,
+  networkMountHolding,
+  networkMountsInside,
   volumeConnected,
   volumeId,
   volumeLabel,
@@ -49,10 +52,13 @@ import { createHash } from 'node:crypto';
 import { FileCipher, b64url, encryptedSize } from '../../../packages/api-client/src/e2ee';
 import { BATCH_UPLOAD_FILES, BATCH_UPLOAD_MAX_BYTES, type DriveItem } from '@harbor/contracts';
 import { Journal, type Root, type LocalJob, type LocalFile } from './journal';
+import { threadPoolSize } from './thread-pool';
 import {
   contained,
   internalPath,
+  insidePrivateFolder,
   metadataSegment,
+  privatePath,
   recoveredName,
   safeParents,
   safeSegment,
@@ -61,6 +67,7 @@ import {
 } from './paths';
 import {
   uploadFile,
+  callStalled,
   downloadFile,
   hashFile,
   cancelUpload,
@@ -78,17 +85,46 @@ export const LOCAL_SCAN_INTERVAL = 5 * 60_000;
  * a deletion and an addition, in any order); deleting the folder in the cloud first would delete
  * the file with it.
  */
-// A pass waiting this long on one server request is aborted and started again.
-export const STALL_TIMEOUT = 3 * 60_000;
+// A pass waiting this long on one server request is aborted and started again. Longer than one
+// request may take with all its retries (5 tries of up to 60 s, plus the waits between them),
+// so a slow request is never cut off and started again for ever.
+export const STALL_TIMEOUT = 6 * 60_000;
 // How often a folder whose drive is away looks for it mounted somewhere else.
 export const VOLUME_SEARCH_INTERVAL = 10_000;
 // A network share that takes longer than this to answer is treated as unavailable.
 export const NETWORK_TIMEOUT = 15_000;
+// A drive on this computer that takes this long to list a folder or look at a few files has
+// stopped answering (a hung FUSE mount, a failing disk): treated as unavailable too.
+export const LOCAL_TIMEOUT = 2 * 60_000;
+// The most file calls sent to one drive or share at once. A drive that stops answering keeps
+// every call sent to it, each on one of the app's file threads, until it gives up (42 s for a
+// Windows share whose server is away, never for a hung drive). Half the pool (see
+// thread-pool.ts) keeps one dead drive from taking every thread, however many folders are on it.
+export const LOOKUPS_PER_PLACE = Math.max(1, Math.floor(threadPoolSize / 2));
+// How long a backup folder's list of items kept under another name is used, and for how many
+// folders it is kept; see renamedCopies.
+const RENAMED_COPIES_MS = 30 * 60_000;
+const RENAMED_COPIES_FOLDERS = 50;
+// After the folder watcher fails, it is started again after this long, doubling each time it
+// fails again soon after, up to WATCH_RETRY_MAX. Meanwhile the folder is checked by its scans.
+const WATCH_RETRY_MIN = 60_000;
+const WATCH_RETRY_MAX = 6 * 3600_000;
+// Too many subfolders to watch: tried again only this often.
+const WATCH_LIMIT_RETRY = 6 * 3600_000;
+// How often the journal's housekeeping runs (see Journal.tidy), and how long one go may last.
+const TIDY_INTERVAL = 10 * 60_000;
+const TIDY_BUDGET_MS = 200;
+// Issues about single files kept and shown at most; older ones are dropped first.
+const ITEM_ISSUES_KEPT = 500;
+// The issue list and recent activity are saved at most this often; they live in memory meanwhile.
+const SAVE_STATE_DELAY = 2000;
 // Network shares are rescanned less often: every look is a round trip, and their own changes
 // made from other computers are not reported by the OS anyway.
 export const NETWORK_SCAN_INTERVAL = 30 * 60_000;
 // Files looked up at once while scanning, which matters most on high-latency shares.
 const SCAN_BATCH = 16;
+// Journal records compared with a scan in one go before the app may do other work.
+const SCAN_RECORDS_PAGE = 2000;
 // While both have work, a backup run and the sync queue each run this long before the other gets a
 // turn; otherwise whichever started first would take the whole request allowance.
 const BACKUP_YIELD_MS = 15_000;
@@ -155,6 +191,14 @@ export const REMOTE_POLL_LIVE = 5 * 60_000;
 // The account's storage is read again after busy passes at most this often, unless the feed
 // says space was freed.
 const STORAGE_REFRESH_MS = 30_000;
+/**
+ * Rethrows the error of a drive or share that stopped answering (see onShare), for the places
+ * that otherwise read any failure as "not there" or "not the same": acting on that would treat
+ * every file on a hung drive as missing or changed.
+ */
+function notAnswering(error: unknown) {
+  if ((error as { code?: string } | undefined)?.code === 'SHARE_UNAVAILABLE') throw error;
+}
 async function localStat(file: string) {
   try {
     const info = await lstat(file);
@@ -175,8 +219,20 @@ export class SyncEngine {
   private nextVolumeSearch = new Map<string, number>();
   // Folders on network shares, by root id, with the share they are on.
   private shares = new Map<string, string>();
+  // Folders on this computer's own drives, by the drive (or folder) their looks are timed on.
+  private drives = new Map<string, string>();
+  // By root: network shares mounted inside the folder, nearest first. Each is its own place,
+  // timed like any share: one that stops answering holds up only what is under it.
+  private innerShares = new Map<string, string[]>();
+  // When a folder whose watcher failed may be watched again, and the wait before that.
+  private watchRetry = new Map<string, { at: number; delay: number }>();
+  private tidiedAt = 0;
+  private saveStateTimer: ReturnType<typeof setTimeout> | undefined;
   // Shares with a request still stuck after timing out: nothing more is sent until it returns.
   private stalledShares = new Set<string>();
+  // Calls under way to each drive or share, and calls waiting for their turn; see lookupSlot.
+  private lookups = new Map<string, number>();
+  private lookupQueue = new Map<string, (() => void)[]>();
   private scannedAt = new Map<string, number>();
   // By root: subfolders the last scan could not read, until a scan reads them.
   private unreadable = new Map<string, string[]>();
@@ -197,6 +253,12 @@ export class SyncEngine {
   private siblingWork = Promise.resolve();
   private pendingWake = false;
   private lastProgressEmit = 0;
+  private queuedCounts = new Map<string, number>();
+  private queuedAt = 0;
+  // The synced names in the folder last checked for a changed capitalization; see recapitalized.
+  // Each name is kept under its spelling without capitals or accents' forms, with its paths.
+  private spellings:
+    { rootId: string; directory: string; names: Map<string, Set<string>> } | undefined;
   private running = false;
   private stopped = false;
   private work?: Promise<void>;
@@ -205,6 +267,8 @@ export class SyncEngine {
   // While the feed is read: items looked up so far, so each folder above a change is fetched
   // once rather than once per change and synced folder.
   private feedItems?: Map<string, DriveItem>;
+  // See renamedCopies.
+  private renamed = new Map<string, { at: number; items: DriveItem[] }>();
   private publishedFolders = '';
   private publishingFolders = false;
   private publishWork?: Promise<void>;
@@ -271,12 +335,14 @@ export class SyncEngine {
       }
     });
     this.receipts = new SyncReceipts(api, journal);
+    journal.onFileChange = (rootId, relativePath, present) =>
+      this.spellingChanged(rootId, relativePath, present);
     // Not bound to a pass: a report must not end with a pass the watchdog cut short.
     this.reporter = new ActivityReporter(api, journal);
     this.backups = new FolderBackups(
       this.api,
       journal,
-      (root, work) => this.onShare(root, work),
+      (root, work, at) => this.onShare(root, work, at),
       (rootId) => this.unreadable.get(rootId) ?? [],
     );
     this.backups.batch = (root, jobs, runId) => this.backupBatch(root, jobs, runId);
@@ -334,7 +400,13 @@ export class SyncEngine {
       }),
     );
   }
-  async stop() {
+  /**
+   * Stops syncing and waits for the pass under way to end. With `within`, for an engine that
+   * will not be started again, the pass's requests are cut short and the wait is at most that
+   * long: a pass stuck on a drive that never answers would otherwise hold up signing out or
+   * restarting for ever. It stays stopped, so what is left of it does nothing more.
+   */
+  async stop(within?: number) {
     this.stopped = true;
     this.reporter.stop();
     this.confirmationController.abort();
@@ -352,28 +424,57 @@ export class SyncEngine {
     await Promise.all([...this.watchers.values()].map((w) => w.close()));
     this.watchers.clear();
     this.scannedAt.clear();
-    await this.work;
-    await this.publishWork;
-    await this.siblingWork.catch(() => {});
+    const ended = (async () => {
+      await this.work;
+      await this.publishWork;
+      await this.siblingWork.catch(() => {});
+    })();
+    if (within === undefined) await ended;
+    else {
+      this.tickController.abort(Object.assign(new Error('Sync stopped.'), { name: 'AbortError' }));
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        ended.catch(() => {}),
+        new Promise((resolve) => (timer = setTimeout(resolve, within))),
+      ]);
+      clearTimeout(timer);
+    }
+    if (this.saveStateTimer) this.saveState();
   }
   private ignored(root: Root, relative: string) {
     return (
       internalPath(relative) ||
-      root.excluded.some((p) => relative === p || relative.startsWith(p + '/'))
+      root.excluded.some((p) => relative === p || relative.startsWith(p + '/')) ||
+      privatePath(root.localPath, relative)
     );
+  }
+  /** Keeps `spellings` right as file records are saved and removed. */
+  private spellingChanged(rootId: string, relativePath: string | null, present: boolean) {
+    const kept = this.spellings;
+    if (kept?.rootId !== rootId) return;
+    if (relativePath === null) return void (this.spellings = undefined);
+    if (path.posix.dirname(relativePath) !== kept.directory) return;
+    const folded = path.posix.basename(relativePath).normalize('NFC').toLowerCase();
+    const paths = kept.names.get(folded) ?? new Set<string>();
+    if (present) kept.names.set(folded, paths.add(relativePath));
+    else paths.delete(relativePath);
   }
   private relativeTo(root: Root, full: string) {
     return path.relative(root.localPath, full).split(path.sep).join('/');
   }
   async watch(root: Root) {
-    const watcher = watchTree(root.localPath, (full) =>
-      this.ignored(root, this.relativeTo(root, full)),
+    // Shares mounted inside the folder are left to the scans: a watch is added on the main
+    // thread, which a share that stopped answering would hold up, and the app with it.
+    const watcher = watchTree(
+      root.localPath,
+      (full) => this.ignored(root, this.relativeTo(root, full)) || !!this.placeOf(root, full).inner,
     );
     const queue =
       (kind: 'upsert' | 'delete', changed = false) =>
       (full: string, info?: Stats) => {
         const relative = this.relativeTo(root, full);
-        if (kind === 'upsert' && !this.journal.file(root.id, relative))
+        // Backups keep what was saved when a file goes, so only synced folders look for those.
+        if (root.mode === 'sync' && kind === 'upsert' && !this.journal.file(root.id, relative))
           this.checkSiblings(root.id, path.posix.dirname(relative));
         if (this.observe(root.id, relative, kind, info, 'watch', changed)) this.changesFound();
       };
@@ -383,16 +484,39 @@ export class SyncEngine {
       .on('change', queue('upsert', true))
       .on('unlink', queue('delete'))
       .on('error', (error) => {
-        this.issue(root.id, error);
-        // The next pass watches again and rescans whatever was missed meanwhile.
         void watcher.close();
-        if (this.watchers.get(root.id) === watcher) {
-          this.watchers.delete(root.id);
-          this.scannedAt.delete(root.id);
-        }
+        if (this.watchers.get(root.id) !== watcher) return;
+        this.watchers.delete(root.id);
+        // The next pass rescans whatever was missed meanwhile. Watching starts again only after
+        // a wait, longer each time it fails soon again: a watcher failing for good (too many
+        // subfolders, a drive that keeps erroring) would otherwise make every pass walk the
+        // whole folder again.
+        this.scannedAt.delete(root.id);
+        const code = (error as { code?: string }).code;
+        const limit = code === 'WATCH_LIMIT';
+        const previous = this.watchRetry.get(root.id);
+        const recent = !!previous && Date.now() - previous.at < WATCH_RETRY_MAX;
+        const delay = limit
+          ? WATCH_LIMIT_RETRY
+          : recent && code !== 'WATCH_ROOT_GONE'
+            ? Math.min(WATCH_RETRY_MAX, previous.delay * 2)
+            : WATCH_RETRY_MIN;
+        this.watchRetry.set(root.id, { at: Date.now() + delay, delay });
+        // Too many subfolders is not a fault: the folder is still checked every few minutes. Nor
+        // is the folder going away: the check of the folder itself reports that.
+        if (code === 'WATCH_ROOT_GONE') return this.scheduleTick();
+        if (limit)
+          console.log(
+            JSON.stringify({ event: 'sync_watch_limit', rootId: root.id, retryMs: delay }),
+          );
+        else this.issue(root.id, error);
         this.scheduleTick();
       });
+    // One watcher a folder: one already there would otherwise stay open, reporting every change
+    // twice and keeping its handle on the folder.
+    const previous = this.watchers.get(root.id);
     this.watchers.set(root.id, watcher);
+    if (previous) void previous.close();
   }
   /**
    * A new item may be a synced one renamed or moved, and the OS does not always report the old
@@ -416,10 +540,14 @@ export class SyncEngine {
       const root = this.journal.roots().find((item) => item.id === rootId);
       if (!root || this.stopped) continue;
       for (const folder of folders) {
-        let listed: string[];
+        let listed: Set<string>;
         try {
-          listed = await readdir(
-            folder === '.' ? root.localPath : contained(root.localPath, folder),
+          listed = new Set(
+            await this.onShare(
+              root,
+              () => readdir(folder === '.' ? root.localPath : contained(root.localPath, folder)),
+              folder === '.' ? root.localPath : contained(root.localPath, folder),
+            ),
           );
         } catch {
           continue; // Gone or unreadable itself: its own report or the next scan covers it.
@@ -427,7 +555,7 @@ export class SyncEngine {
         if (this.stopped) return;
         for (const file of this.journal.children(rootId, folder === '.' ? '' : folder))
           if (
-            !listed.includes(path.posix.basename(file.relativePath)) &&
+            !listed.has(path.posix.basename(file.relativePath)) &&
             this.observe(rootId, file.relativePath, 'delete', undefined, 'watch')
           )
             found = true;
@@ -460,6 +588,9 @@ export class SyncEngine {
     const root = this.journal.roots().find((entry) => entry.id === rootId);
     if (!root || !relative || relative.startsWith('..') || this.ignored(root, relative))
       return false;
+    // A backup saves files only: its folders are made in the cloud as the files in them are saved.
+    // Queueing them would only queue and drop each one again on every scan.
+    if (root.mode === 'backup' && info?.isDirectory()) return false;
     const known = this.journal.file(root.id, relative);
     const queued = this.journal.pendingJob(root.id, relative, kind);
     const pending = !!queued;
@@ -477,9 +608,8 @@ export class SyncEngine {
       // Backups keep what was saved; nothing to do for a file the cloud never had.
       if (root.mode === 'backup' || (!known && !pending)) return false;
       if (known?.type === 'FOLDER')
-        for (const child of this.journal.files(root.id))
-          if (child.relativePath.startsWith(relative + '/'))
-            this.journal.enqueue(root.id, child.relativePath, 'delete', undefined, source);
+        for (const child of this.journal.filesUnder(root.id, relative))
+          this.journal.enqueue(root.id, child.relativePath, 'delete', undefined, source);
     }
     this.journal.enqueue(
       root.id,
@@ -549,17 +679,31 @@ export class SyncEngine {
     const seen = new Set<string>();
     // Subfolders harbor0 may not read: skipped, and what was synced from them is not deleted.
     const unreadable: string[] = [];
+    // Shares mounted inside the folder that stopped answering: skipped like those, and what was
+    // synced from them is kept.
+    const skipped: string[] = [];
     let found = false;
     const walk = async (relative: string) => {
       let entries;
       try {
         const directory = relative ? contained(root.localPath, relative) : root.localPath;
-        entries = await this.onShare(root, () => readdir(directory, { withFileTypes: true }));
+        entries = await this.onShare(
+          root,
+          () => readdir(directory, { withFileTypes: true }),
+          directory,
+        );
+        // A folder the watcher was never told about (the system drops events in a burst) is
+        // watched from here on.
+        this.watchers.get(root.id)?.ensure?.(directory);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code === 'ENOENT') return;
         if (relative && (code === 'EACCES' || code === 'EPERM')) {
           unreadable.push(relative);
+          return;
+        }
+        if (relative && mountNotAnswering(error)) {
+          skipped.push(relative);
           return;
         }
         throw error;
@@ -573,13 +717,20 @@ export class SyncEngine {
         const batch = names.slice(start, start + SCAN_BATCH);
         const infos = await Promise.all(
           batch.map((name) =>
-            this.onShare(root, () => lstat(contained(root.localPath, name))).catch(
-              (error: NodeJS.ErrnoException) => {
-                // A share that stopped answering ends the scan; one vanished file does not.
-                if (error.code === 'SHARE_UNAVAILABLE') throw error;
+            this.onShare(
+              root,
+              () => lstat(contained(root.localPath, name)),
+              contained(root.localPath, name),
+            ).catch((error: NodeJS.ErrnoException) => {
+              // A share mounted here that stopped answering is skipped.
+              if (mountNotAnswering(error)) {
+                skipped.push(name);
                 return null;
-              },
-            ),
+              }
+              // A share that stopped answering ends the scan; one vanished file does not.
+              if (error.code === 'SHARE_UNAVAILABLE') throw error;
+              return null;
+            }),
           ),
         );
         const folders: string[] = [];
@@ -599,18 +750,32 @@ export class SyncEngine {
     };
     await walk('');
     if (this.stopped || this.state.paused) return;
-    // The folder itself was checked this pass, so a missing entry was really removed.
+    // The folder itself was checked this pass, so a missing entry was really removed. Backups
+    // keep what was saved when a file goes, so only synced folders look for removals. The
+    // records are gone through a page at a time, letting the app answer between pages.
     const hidden = (relative: string) =>
-      unreadable.some((folder) => relative === folder || relative.startsWith(folder + '/'));
-    this.journal.transaction(() => {
-      for (const file of this.journal.files(root.id))
-        if (
-          !seen.has(file.relativePath) &&
-          !hidden(file.relativePath) &&
-          this.observe(root.id, file.relativePath, 'delete', undefined, 'scan')
-        )
-          found = true;
-    });
+      [...unreadable, ...skipped].some(
+        (folder) => relative === folder || relative.startsWith(folder + '/'),
+      );
+    if (root.mode === 'sync') {
+      let after: string | null = null;
+      for (;;) {
+        const paths = this.journal.filePaths(root.id, after, SCAN_RECORDS_PAGE);
+        if (!paths.length) break;
+        after = paths.at(-1)!;
+        this.journal.transaction(() => {
+          for (const relative of paths)
+            if (
+              !seen.has(relative) &&
+              !hidden(relative) &&
+              this.observe(root.id, relative, 'delete', undefined, 'scan')
+            )
+              found = true;
+        });
+        await new Promise((resolve) => setImmediate(resolve));
+        if (this.stopped || this.state.paused) return;
+      }
+    }
     if (unreadable.length) this.unreadable.set(root.id, unreadable);
     else this.unreadable.delete(root.id);
     this.state.unreadable = Object.fromEntries(this.unreadable);
@@ -677,11 +842,14 @@ export class SyncEngine {
       this.rootRetry.clear();
       this.scannedAt.clear();
       this.hurry();
-      for (const job of this.journal.jobs())
-        if (job.payload.retryAt || job.payload.retryAfter || gaveUp(job)) {
-          revive(job);
-          this.journal.saveJob(job);
-        }
+      // One commit for all of them: a commit each took minutes with a large queue.
+      this.journal.transaction(() => {
+        for (const job of this.journal.jobs())
+          if (job.payload.retryAt || job.payload.retryAfter || gaveUp(job)) {
+            revive(job);
+            this.journal.saveJob(job);
+          }
+      });
     }
     this.emit();
   }
@@ -689,10 +857,15 @@ export class SyncEngine {
     const now = Date.now();
     if (progressOnly && now - this.lastProgressEmit < 100) return;
     this.lastProgressEmit = now;
-    this.state.queued = this.journal.jobCount();
     this.state.waiting = [...this.waiting.values()];
-    // Counted once for both the progress and the activity report.
-    const queued = this.journal.jobCounts();
+    // Counted once for the total, the progress and the activity report; progress updates, which
+    // come many times a second, use the count of up to a second ago.
+    if (!progressOnly || now - this.queuedAt >= 1000) {
+      this.queuedCounts = this.journal.jobCounts();
+      this.queuedAt = now;
+    }
+    const queued = this.queuedCounts;
+    this.state.queued = [...queued.values()].reduce((sum, count) => sum + count, 0);
     this.state.progress = this.progress(queued);
     this.state.backupRuns = Object.fromEntries(
       this.journal
@@ -808,6 +981,8 @@ export class SyncEngine {
   validateRoot(root: Root) {
     if (root.mode === 'sync' && !root.remoteId)
       throw new Error('Choose a cloud folder before syncing.');
+    if (insidePrivateFolder(root.localPath))
+      throw new Error('This folder holds harbor0’s own data. Choose a different folder.');
     for (const other of this.journal.roots().filter((other) => other.id !== root.id)) {
       const rel = path.relative(other.localPath, root.localPath);
       const reverse = path.relative(root.localPath, other.localPath);
@@ -904,9 +1079,13 @@ export class SyncEngine {
       let smallest = Infinity;
       let required = 0;
       let files = 0;
-      for (const job of available === undefined ? [] : this.journal.jobs())
+      for (const job of available === undefined ? [] : this.journal.jobsOfKind(root.id, 'upsert'))
         if (job.rootId === root.id && job.kind === 'upsert') {
-          const info = await lstat(contained(root.localPath, job.relativePath)).catch(() => null);
+          const info = await this.look(
+            root,
+            () => lstat(contained(root.localPath, job.relativePath)).catch(() => null),
+            contained(root.localPath, job.relativePath),
+          );
           if (!info?.isFile()) continue;
           smallest = Math.min(smallest, info.size);
           required += info.size;
@@ -940,7 +1119,13 @@ export class SyncEngine {
       this.validateRoot(root);
       const previous = this.journal.roots().find((item) => item.id === root.id);
       if (!previous) throw new Error('Folder was not found.');
-      if (previous.localPath !== root.localPath || previous.remoteId !== root.remoteId)
+      // A synced folder in a new place is matched with the cloud afresh. A backup keeps what it
+      // knows: its files are recorded by their place inside the folder, so those that are the
+      // same in the new place are not read and checked all over again.
+      if (
+        previous.remoteId !== root.remoteId ||
+        (root.mode === 'sync' && previous.localPath !== root.localPath)
+      )
         this.journal.resetRootFiles(root.id);
       // A newly chosen location may be on another drive; it is recorded when next checked.
       const same = previous.localPath === root.localPath;
@@ -981,19 +1166,17 @@ export class SyncEngine {
     const known = this.journal.fileByItem(root.id, folderId);
     if (!known || known.type !== 'FOLDER') return;
     this.journal.root({ ...root, excluded: [...new Set([...root.excluded, known.relativePath])] });
-    for (const job of this.journal.jobs())
-      if (
-        job.rootId === root.id &&
-        (job.relativePath === known.relativePath ||
-          job.relativePath.startsWith(known.relativePath + '/'))
-      )
-        this.journal.drop(job.id);
-    for (const file of this.journal.files(root.id))
-      if (
-        file.relativePath === known.relativePath ||
-        file.relativePath.startsWith(known.relativePath + '/')
-      )
+    this.journal.transaction(() => {
+      for (const job of this.journal.jobs(root.id))
+        if (
+          job.relativePath === known.relativePath ||
+          job.relativePath.startsWith(known.relativePath + '/')
+        )
+          this.journal.drop(job.id);
+      this.journal.deleteFile(root.id, known.relativePath);
+      for (const file of this.journal.filesUnder(root.id, known.relativePath))
         this.journal.deleteFile(root.id, file.relativePath);
+    });
   }
   private async detachRoot(root: Root, reason: 'revoked' | 'deleted' | 'removed' | 'backup') {
     await this.watchers.get(root.id)?.close();
@@ -1042,8 +1225,37 @@ export class SyncEngine {
     this.persistIssues();
     this.emit();
   }
-  private persistIssues() {
-    this.journal.set('syncIssues', this.state.issues);
+  /**
+   * Saves the issue list. Notices the person must see (conflicts, a folder's own problem) are
+   * saved at once; issues about single files, which can come by the thousand, at most every
+   * SAVE_STATE_DELAY.
+   */
+  private persistIssues(soon = false) {
+    // Issues about single files are capped, oldest first: a folder where thousands of files fail
+    // would otherwise make every new issue copy and save a list as long.
+    const items = this.state.issues.filter((issue) => issue.scope === 'item');
+    if (items.length > ITEM_ISSUES_KEPT) {
+      const dropped = new Set(items.slice(0, items.length - ITEM_ISSUES_KEPT));
+      this.state.issues = this.state.issues.filter((issue) => !dropped.has(issue));
+    }
+    if (soon) this.saveStateSoon();
+    else this.saveState();
+  }
+  /** Saves the issue list and recent activity, at most once every SAVE_STATE_DELAY. */
+  private saveStateSoon() {
+    this.saveStateTimer ??= setTimeout(() => this.saveState(), SAVE_STATE_DELAY);
+  }
+  private saveState() {
+    if (this.saveStateTimer) clearTimeout(this.saveStateTimer);
+    this.saveStateTimer = undefined;
+    try {
+      this.journal.transaction(() => {
+        this.journal.set('syncIssues', this.state.issues);
+        this.journal.set('syncRecent', this.state.recent);
+      });
+    } catch {
+      // The journal was closed (signed out); this account's engine is gone with it.
+    }
   }
   private forgetWaiting(rootId: string) {
     for (const [id, item] of this.waiting) if (item.rootId === rootId) this.waiting.delete(id);
@@ -1144,11 +1356,15 @@ export class SyncEngine {
     for (const job of jobs) {
       const absolute = contained(root.localPath, job.relativePath);
       try {
-        await safeParents(root.localPath, job.relativePath, false);
+        await this.look(
+          root,
+          () => safeParents(root.localPath, job.relativePath, false),
+          contained(root.localPath, job.relativePath),
+        );
         const parentId = await this.remoteParent(root, job.relativePath, backup);
-        const info = await lstat(absolute);
+        const info = await this.look(root, () => lstat(absolute), absolute);
         const hash = await hashFile(absolute);
-        const hashed = await lstat(absolute);
+        const hashed = await this.look(root, () => lstat(absolute), absolute);
         if (hashed.mtimeMs !== info.mtimeMs || hashed.size !== info.size) {
           outcomes.set(job.id, { alone: true });
           continue;
@@ -1163,7 +1379,7 @@ export class SyncEngine {
         prepared.push({ job, absolute, info, hash, parentId, operationId, cipher });
       } catch (error) {
         if (this.interrupts(error)) throw error;
-        outcomes.set(job.id, { error: error as Error });
+        outcomes.set(job.id, { error: this.readFailed(root, error, absolute) as Error });
       }
     }
     if (!prepared.length) return outcomes;
@@ -1352,7 +1568,7 @@ export class SyncEngine {
           const n = next++;
           const file = uploads[n];
           try {
-            const buffer = await readFile(file.absolute);
+            const buffer = await this.look(root, () => readFile(file.absolute), file.absolute);
             const body = file.cipher
               ? await file.cipher.encryptedRange(
                   buffer.length,
@@ -1374,7 +1590,7 @@ export class SyncEngine {
               file.uploadUrl,
               body.length,
             );
-            const after = await lstat(file.absolute);
+            const after = await this.look(root, () => lstat(file.absolute), file.absolute);
             if (
               buffer.length !== file.info.size ||
               after.mtimeMs !== file.info.mtimeMs ||
@@ -1529,7 +1745,7 @@ export class SyncEngine {
         ? { storage: storageNeed(error, !!root?.shareId) }
         : {}),
     });
-    this.persistIssues();
+    this.persistIssues(item);
     this.emit();
   }
   private deviceName() {
@@ -1574,9 +1790,12 @@ export class SyncEngine {
       { id: crypto.randomUUID(), rootId: root.id, direction, relativePath, at, item },
       ...this.state.recent,
     ].slice(0, 30);
-    this.journal.set('syncRecent', this.state.recent);
+    this.saveStateSoon();
+    // The folder's last-synced time is only shown to the minute; saved at most once a minute.
     const current = this.journal.roots().find((item) => item.id === root.id);
-    if (current) this.journal.root({ ...current, lastSyncedAt: at });
+    const savedAt = Date.parse(current?.lastSyncedAt ?? '');
+    if (current && !(savedAt > Date.now() - 60_000))
+      this.journal.root({ ...current, lastSyncedAt: at });
     // Upload jobs remain active until their queue entry has been removed.
     if (direction === 'download') {
       this.finished(root.id);
@@ -1589,15 +1808,27 @@ export class SyncEngine {
    * or null when it is unavailable, with the reason recorded as the folder's issue.
    */
   private async checkRoot(root: Root): Promise<Root | null> {
-    const mount = volumeRoot(root.localPath);
+    const volume = volumeRoot(root.localPath);
     // A share that is away is missing from the mount table, so its kind is remembered.
-    const network = !!mount && ((await isNetwork(mount)) || !!root.network);
+    let network = !!volume && ((await isNetwork(volume)) || !!root.network);
+    // A share mounted somewhere else, such as sshfs in a home folder.
+    const holding = network ? null : await networkMountHolding(root.localPath);
+    if (holding) network = true;
+    const mount = holding ?? volume;
     if (network !== !!root.network) {
       root = { ...root, network: network || undefined };
       this.journal.root(root);
     }
-    if (network) this.shares.set(root.id, mount);
-    else this.shares.delete(root.id);
+    const inner = await networkMountsInside(root.localPath);
+    if (inner.length) this.innerShares.set(root.id, inner);
+    else this.innerShares.delete(root.id);
+    if (network && mount) {
+      this.shares.set(root.id, mount);
+      this.drives.delete(root.id);
+    } else {
+      this.shares.delete(root.id);
+      this.drives.set(root.id, mount ?? root.localPath);
+    }
     try {
       return await this.onShare(root, () => this.checkLocation(root));
     } catch (error) {
@@ -1642,30 +1873,168 @@ export class SyncEngine {
     return root;
   }
   /**
-   * Runs one look at a folder's files, time-limited when the folder is on a network share. A
-   * share that stopped answering would otherwise hold up every other folder; once a request
-   * times out, nothing more is sent to that share until it returns.
+   * Runs one look at a folder's files, time-limited: briefly when the folder is on a network
+   * share, generously on this computer's own drives. A share or drive that stopped answering
+   * would otherwise hold up every other folder, or the whole app; once a look times out, nothing
+   * more is sent to it until that look ends.
    */
-  private async onShare<T>(root: Root, work: () => Promise<T>): Promise<T> {
-    const share = this.shares.get(root.id);
-    if (!share) return work();
-    if (this.stalledShares.has(share)) throw this.shareUnavailable(root, share, 'responding');
-    const task = work();
+  private look<T>(root: Root, work: () => Promise<T>, at?: string) {
+    return this.onShare(root, work, at);
+  }
+  /**
+   * `at` is the path the work is about: under a network share mounted inside the folder, the
+   * work is timed as that share's and holds up only that share; see placeOf.
+   */
+  private async onShare<T>(root: Root, work: () => Promise<T>, at?: string): Promise<T> {
+    const { place, share, inner } = this.placeOf(root, at);
+    if (!place) return work();
+    const unavailable = () =>
+      inner
+        ? this.innerShareNotResponding(root, inner)
+        : share
+          ? this.shareUnavailable(root, share, 'responding')
+          : this.driveNotResponding(root, place);
+    await this.lookupSlot(place, unavailable);
+    let task: Promise<T>;
+    try {
+      task = work();
+    } catch (error) {
+      this.lookupDone(place);
+      throw error;
+    }
+    // The slot is held until the call itself returns, however long after its time limit.
+    void task.then(
+      () => this.lookupDone(place),
+      () => this.lookupDone(place),
+    );
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        this.stalledShares.add(share);
-        void task.then(
-          () => this.stalledShares.delete(share),
-          () => this.stalledShares.delete(share),
-        );
-        reject(this.shareUnavailable(root, share, 'responding'));
-      }, NETWORK_TIMEOUT);
+      timer = setTimeout(
+        () => {
+          this.stalledUntil(place, task);
+          reject(unavailable());
+        },
+        share || inner ? NETWORK_TIMEOUT : LOCAL_TIMEOUT,
+      );
     });
     try {
       return await Promise.race([task, timeout]);
     } finally {
       clearTimeout(timer);
+    }
+  }
+  /**
+   * Waits until this drive or share has fewer than LOOKUPS_PER_PLACE calls under way. Calls
+   * waiting when it stops answering fail with it, rather than wait for it.
+   */
+  private async lookupSlot(place: string, unavailable: () => Error) {
+    for (;;) {
+      if (this.stalledShares.has(place)) throw unavailable();
+      const used = this.lookups.get(place) ?? 0;
+      if (used < LOOKUPS_PER_PLACE) {
+        this.lookups.set(place, used + 1);
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        const queue = this.lookupQueue.get(place) ?? [];
+        queue.push(resolve);
+        this.lookupQueue.set(place, queue);
+      });
+    }
+  }
+  private lookupDone(place: string) {
+    const used = (this.lookups.get(place) ?? 1) - 1;
+    if (used) this.lookups.set(place, used);
+    else this.lookups.delete(place);
+    const queue = this.lookupQueue.get(place);
+    queue?.shift()?.();
+    if (queue && !queue.length) this.lookupQueue.delete(place);
+  }
+  /**
+   * Nothing more is sent to this drive or share until `pending`, a call it never answered, ends.
+   * Calls waiting for their turn on it fail now.
+   */
+  private stalledUntil(place: string, pending: Promise<unknown>) {
+    this.stalledShares.add(place);
+    void pending.then(
+      () => this.stalledShares.delete(place),
+      () => this.stalledShares.delete(place),
+    );
+    for (const wake of this.lookupQueue.get(place)?.splice(0) ?? []) wake();
+  }
+  /**
+   * A file whose reading or saving stalled (see readWithin, writeWithin) is on a drive that
+   * stopped answering, not a bad file: shown on its folder like any look at that drive that timed out, and nothing more
+   * is read from the drive until the stalled read ends. Otherwise the next file was read, and
+   * stalled too, each one holding one more of the app's few file threads for good.
+   */
+  private readFailed(root: Root, error: unknown, at?: string) {
+    if (!callStalled(error)) return error;
+    const stall = error as { pending?: Promise<void> };
+    const { place, share, inner } = this.placeOf(root, at);
+    if (!place) return error;
+    if (stall.pending) this.stalledUntil(place, stall.pending);
+    if (inner) return this.innerShareNotResponding(root, inner);
+    return share
+      ? this.shareUnavailable(root, share, 'responding')
+      : this.driveNotResponding(root, place);
+  }
+  /**
+   * Where a call about `at` (a path in the folder) goes, for its time limit and its share of the
+   * app's file threads: a network share mounted inside the folder when `at` is in one, else the
+   * share or drive the folder is on. Without `at`, the folder's own share or drive.
+   */
+  private placeOf(root: Root, at?: string): { place?: string; share?: string; inner?: string } {
+    const inner =
+      at === undefined
+        ? undefined
+        : this.innerShares
+            .get(root.id)
+            ?.findLast((mount) => at === mount || at.startsWith(mount + path.sep));
+    if (inner) return { place: inner, inner };
+    const share = this.shares.get(root.id);
+    return { place: share ?? this.drives.get(root.id), share };
+  }
+  /** Mounted inside the folder: only what is under it waits; see mountNotAnswering. */
+  private innerShareNotResponding(root: Root, mount: string) {
+    const relative = this.relativeTo(root, mount);
+    return Object.assign(
+      new Error(
+        `The network share mounted at “${relative}” isn’t responding. harbor0 leaves what’s in it until it answers again, and goes on with the rest of the folder.`,
+      ),
+      { code: 'SHARE_UNAVAILABLE', issueCode: 'DRIVE_NOT_RESPONDING' as const, nestedMount: mount },
+    );
+  }
+  /** Shares mounted inside this folder that stopped answering, shown on what is in them. */
+  private innerShareIssues(root: Root) {
+    const quiet = (this.innerShares.get(root.id) ?? []).filter((mount) =>
+      this.stalledShares.has(mount),
+    );
+    const ids = new Set(quiet.map((mount) => `${root.id}:share:${mount}`));
+    const before = this.state.issues.length;
+    this.state.issues = this.state.issues.filter(
+      (issue) =>
+        issue.rootId !== root.id || !issue.id.startsWith(`${root.id}:share:`) || ids.has(issue.id),
+    );
+    let changed = this.state.issues.length !== before;
+    for (const mount of quiet) {
+      const id = `${root.id}:share:${mount}`;
+      if (this.state.issues.some((issue) => issue.id === id)) continue;
+      const error = this.innerShareNotResponding(root, mount);
+      this.state.issues.push({
+        id,
+        rootId: root.id,
+        code: 'DRIVE_NOT_RESPONDING',
+        relativePath: this.relativeTo(root, mount),
+        message: error.message,
+        scope: 'item',
+        at: new Date().toISOString(),
+      });
+      changed = true;
+    }
+    if (changed) {
+      this.persistIssues();
+      this.emit();
     }
   }
   private shareUnavailable(root: Root, share: string, state: 'connected' | 'responding') {
@@ -1675,6 +2044,17 @@ export class SyncEngine {
         `The network share “${volumeLabel(share)}” isn’t ${state}. ${resumes} when it’s back.`,
       ),
       { code: 'SHARE_UNAVAILABLE' },
+    );
+  }
+  /** Handled like a share that stopped answering: the folder waits and is looked at again. */
+  private driveNotResponding(root: Root, drive: string) {
+    const resumes = root.mode === 'backup' ? 'Backups resume' : 'Syncing resumes';
+    const name = drive === root.localPath ? path.basename(drive) : volumeLabel(drive);
+    // Shown as its own problem: a synced folder whose share went away is matched with the cloud
+    // afresh when it is back, but a drive that was only slow to answer keeps its records.
+    return Object.assign(
+      new Error(`“${name}” isn’t responding. ${resumes} when it answers again.`),
+      { code: 'SHARE_UNAVAILABLE', issueCode: 'DRIVE_NOT_RESPONDING' as const },
     );
   }
   /**
@@ -1887,6 +2267,25 @@ export class SyncEngine {
     this.work = this.runTick();
     return this.work;
   }
+  /**
+   * The journal's housekeeping (see Journal.tidy), a little at a time: at most TIDY_BUDGET_MS
+   * every TIDY_INTERVAL, sooner while there is more to do.
+   */
+  private async tidyJournal() {
+    if (Date.now() - this.tidiedAt < TIDY_INTERVAL) return;
+    this.tidiedAt = Date.now();
+    const until = Date.now() + TIDY_BUDGET_MS;
+    for (;;) {
+      const more = this.journal.tidy(500) >= 500;
+      if (!more) return;
+      if (Date.now() >= until) {
+        // Back for more in a few seconds rather than in TIDY_INTERVAL.
+        this.tidiedAt = Date.now() - TIDY_INTERVAL + 5000;
+        return;
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  }
   private async runTick() {
     this.tickController = new AbortController();
     this.running = true;
@@ -1900,6 +2299,7 @@ export class SyncEngine {
     // This pass looks for restores before anything else.
     this.restoreRequested = false;
     try {
+      await this.tidyJournal();
       for (const root of this.journal.roots())
         if (root.mode === 'sync' && root.remoteId && this.removedRemoteIds.has(root.remoteId))
           await this.detachRoot(root, 'removed');
@@ -1972,7 +2372,8 @@ export class SyncEngine {
           // Rebuild the mapping on recovery instead of replaying those deletions.
           this.journal.resetRootFiles(root.id);
         }
-        if (!this.watchers.has(root.id)) await this.watch(root);
+        if (!this.watchers.has(root.id) && Date.now() >= (this.watchRetry.get(root.id)?.at ?? 0))
+          await this.watch(root);
         // A folder being removed or restored has no settled local copy to compare.
         const interval = this.shares.has(root.id) ? NETWORK_SCAN_INTERVAL : LOCAL_SCAN_INTERVAL;
         // A backup run under way already lists every file it will save, so the look through the
@@ -2005,6 +2406,7 @@ export class SyncEngine {
             (issue.jobId ? !!this.journal.job(issue.jobId) : retrying),
         );
         this.unreadableIssues(root);
+        this.innerShareIssues(root);
         if (root.needsReconcile && root.mode === 'sync' && !retrying) {
           try {
             await this.reconcile(root);
@@ -2081,8 +2483,13 @@ export class SyncEngine {
         } catch (error) {
           if (error instanceof ApiError && error.code === 'BACKUP_DISCONNECTED')
             await this.detachRoot(root, 'backup');
-          // Its folder can't be read now: shown on the folder, and the other folders go on.
-          else if ((error as { code?: string }).code === 'FOLDER_UNAVAILABLE')
+          // Its folder can't be read now, or its drive or share stopped answering part way: shown
+          // on the folder, and the other folders go on.
+          else if (
+            ['FOLDER_UNAVAILABLE', 'SHARE_UNAVAILABLE'].includes(
+              (error as { code?: string }).code ?? '',
+            )
+          )
             this.issue(root.id, error);
           else throw error;
         }
@@ -2101,6 +2508,19 @@ export class SyncEngine {
       const backupsWaiting = this.journal
         .roots()
         .some((r) => r.mode === 'backup' && !r.paused && this.journal.pendingCount(r.id));
+      // A folder whose drive or share stopped answering part way through this pass.
+      const away = (root: Root, error: unknown) => {
+        if ((error as { code?: string } | undefined)?.code !== 'SHARE_UNAVAILABLE') return false;
+        // A share mounted inside the folder: this file waits, said on the share, and the rest of
+        // the folder goes on.
+        if (mountNotAnswering(error)) {
+          this.innerShareIssues(root);
+          return true;
+        }
+        available.delete(root.id);
+        this.issue(root.id, error);
+        return true;
+      };
       // One queued change, done by `work`; a failure waits for its own retry and the rest go on.
       const run = async (root: Root, job: LocalJob, work: () => Promise<void>) => {
         active = true;
@@ -2118,6 +2538,13 @@ export class SyncEngine {
         } catch (e) {
           // An ended pass is not this file's failure; it simply runs again next pass.
           if (this.tickController.signal.aborted) throw e;
+          // Its drive or share stopped answering: no fault of the file. The folder waits, said
+          // on the folder, and the other folders' changes go on.
+          if (away(root, e)) {
+            this.journal.saveJob(job);
+            this.state.active = null;
+            return;
+          }
           // The account was busy with another change: this file simply goes again shortly.
           if (e instanceof ApiError && e.code === 'CONCURRENT_UPDATE') {
             this.journal.saveJob(job);
@@ -2154,7 +2581,11 @@ export class SyncEngine {
           if (job.attempts >= GIVE_UP_AFTER.sync) {
             giveUp(
               job,
-              await lstat(contained(root.localPath, job.relativePath)).catch(() => null),
+              await this.look(
+                root,
+                () => lstat(contained(root.localPath, job.relativePath)),
+                contained(root.localPath, job.relativePath),
+              ).catch(() => null),
             );
             // Shown as the same kind of problem, saying it waits now.
             shown = Object.assign(new Error(gaveUpMessage((e as Error).message, 'sync')), {
@@ -2181,7 +2612,7 @@ export class SyncEngine {
         const sent = await this.syncBatch(root, jobs);
         if (!sent) this.syncBatches = false;
         for (const job of jobs) {
-          if (this.stopped || this.state.paused) return;
+          if (this.stopped || this.state.paused || !available.has(root.id)) return;
           const outcome = sent?.outcomes.get(job.id);
           const plan = sent?.plans.get(job.id);
           if (!outcome || 'alone' in outcome)
@@ -2200,13 +2631,23 @@ export class SyncEngine {
       if (!this.state.storage && this.journal.roots().length) await this.refreshStorage();
       const slice = Date.now();
       let seen = 0;
-      for (const job of this.syncQueue([...syncRoots.keys()])) {
+      // Folders that cannot run now (paused, their drive or share away) are left out: reading
+      // their whole queue only to skip every job is the costliest way to do nothing.
+      const runnable = [...syncRoots.values()]
+        .filter((root) => available.has(root.id) && !root.paused)
+        .map((root) => root.id);
+      for (const job of this.syncQueue(runnable)) {
         if (this.stopped || this.state.paused) return;
         // Asked to check in again with a backup waiting: give it its turn; this queue resumes after.
         if (backupsWaiting && this.hurried && Date.now() - slice >= SYNC_SLICE_MS) break;
         // Settings changed by this pass (pausing, exclusions) apply to the jobs after it.
-        if (++seen % QUEUE_PAGE === 0)
+        if (++seen % QUEUE_PAGE === 0) {
           for (const r of this.journal.roots()) if (syncRoots.has(r.id)) syncRoots.set(r.id, r);
+          // A long run of jobs that are all skipped (waiting to be retried, too large for the
+          // space left) never waits on anything: let the app answer between pages.
+          await new Promise((resolve) => setImmediate(resolve));
+          if (this.stopped || this.state.paused) return;
+        }
         const root = syncRoots.get(job.rootId);
         if (
           !root ||
@@ -2225,7 +2666,17 @@ export class SyncEngine {
           continue;
         // A file harbor0 stopped retrying waits until it changes (or Resume brings it back).
         if (gaveUp(job)) {
-          const info = await lstat(contained(root.localPath, job.relativePath)).catch(() => null);
+          let info: Stats | null;
+          try {
+            info = await this.look(
+              root,
+              () => lstat(contained(root.localPath, job.relativePath)).catch(() => null),
+              contained(root.localPath, job.relativePath),
+            );
+          } catch (error) {
+            if (away(root, error)) continue;
+            throw error;
+          }
           if (unchangedSinceGivingUp(job, info)) continue;
           revive(job);
           this.journal.saveJob(job);
@@ -2384,7 +2835,12 @@ export class SyncEngine {
         this.journal.set('cursor', 0);
       }
       // Not reaching the server, or the server failing, is an outage for the whole pass.
-      const unavailable = e instanceof TypeError || (e instanceof ApiError && e.status >= 500);
+      // A request that kept timing out is treated the same way, so the next pass waits rather than
+      // starting again at once.
+      const unavailable =
+        e instanceof TypeError ||
+        (e instanceof ApiError && e.status >= 500) ||
+        ((e as Error)?.name === 'TimeoutError' && !this.tickController.signal.aborted);
       // Too many requests, or the account busy with another change (another of the person's
       // computers saving at the same moment): a short wait, not a problem to show.
       const busy = e instanceof ApiError && e.code === 'CONCURRENT_UPDATE';
@@ -2452,26 +2908,62 @@ export class SyncEngine {
    * The child with this name. One that has exactly this name, here or as its name on the
    * computer it was backed up from, comes first; otherwise one whose name differs only in case.
    */
-  private async child(parentId: string | null, name: string) {
+  private async child(parentId: string | null, name: string, backup = false) {
     const exact = name.normalize('NFC');
-    const normalized = exact.toLowerCase();
+    const named = (item: DriveItem) => (item.sourceName ?? item.name).normalize('NFC') === exact;
+    // The server finds the one item holding this name (it keeps names unique whatever their
+    // capitals) in a single request. Listing the whole folder for each file instead cost a
+    // folder of 50,000 files hundreds of requests per file.
+    const folder = parentId ? encodeURIComponent(parentId) : 'root';
+    const holder: DriveItem | undefined = await this.api
+      .request(`/v1/drive/folders/${folder}/lookup?name=${encodeURIComponent(name)}`)
+      .then(
+        ({ item }) => item,
+        (error) => {
+          if (error instanceof ApiError && error.code === 'ITEM_NOT_FOUND') return undefined;
+          throw error;
+        },
+      );
+    if (holder && named(holder)) return holder;
+    // Only a backup keeps items under another name than their own (see caseAlias).
+    if (backup) {
+      const kept = (await this.renamedCopies(parentId)).find(named);
+      if (kept) return kept;
+    }
+    return holder;
+  }
+  /**
+   * A backup folder's items kept under another name than the one they have on the computer.
+   * Almost always none, and only this computer's backup makes them, so the folder is listed
+   * for them once in a while rather than for every file.
+   */
+  private async renamedCopies(parentId: string | null) {
+    const key = parentId ?? '';
+    const cached = this.renamed.get(key);
+    if (cached && Date.now() - cached.at < RENAMED_COPIES_MS) return cached.items;
+    const items: DriveItem[] = [];
     let cursor: string | undefined;
-    let other: DriveItem | undefined;
     do {
       const page = await this.api.list(parentId, cursor);
-      for (const item of page.items as DriveItem[]) {
-        if ((item.sourceName ?? item.name).normalize('NFC') === exact) return item;
-        if (!other && item.normalizedName === normalized) other = item;
-      }
+      for (const item of page.items as DriveItem[]) if (item.sourceName) items.push(item);
       cursor = page.nextCursor ?? undefined;
     } while (cursor);
-    return other;
+    // Files are backed up a folder at a time, so a few folders are all that is ever needed.
+    this.renamed.delete(key);
+    this.renamed.set(key, { at: Date.now(), items });
+    while (this.renamed.size > RENAMED_COPIES_FOLDERS)
+      this.renamed.delete(this.renamed.keys().next().value!);
+    return items;
   }
   /** A free name for a backed up item whose own name is taken here in other capitals. */
   private async freeAlias(parentId: string | null, name: string) {
     for (let attempt = 1; attempt < 50; attempt++) {
       const alias = caseAlias(name, attempt);
-      if (!(await this.child(parentId, alias))) return alias;
+      if (!(await this.child(parentId, alias))) {
+        // About to be made: looked for afresh the next time, should this upload not finish.
+        this.renamed.delete(parentId ?? '');
+        return alias;
+      }
     }
     throw new Error('Too many files here share this name in different capitals.');
   }
@@ -2492,7 +2984,7 @@ export class SyncEngine {
         : (await this.api.createFolder(name, parentId, operationId)).item;
     } catch (e) {
       if (e instanceof ApiError && e.code === 'NAME_CONFLICT') {
-        const existing = await this.child(parentId, name);
+        const existing = await this.child(parentId, name, !!backup);
         const same =
           !!existing &&
           (existing.sourceName ?? existing.name).normalize('NFC') === name.normalize('NFC');
@@ -2647,8 +3139,12 @@ export class SyncEngine {
     }
   }
   private async localJob(root: Root, job: LocalJob) {
-    const plan = await this.uploadPlan(root, job);
-    if (plan) await this.sendUpload(root, job, plan);
+    try {
+      const plan = await this.uploadPlan(root, job);
+      if (plan) await this.sendUpload(root, job, plan);
+    } catch (error) {
+      throw this.readFailed(root, error, contained(root.localPath, job.relativePath));
+    }
   }
   /**
    * Everything a local change needs before its bytes go: deletes, folders, renames and files
@@ -2660,7 +3156,7 @@ export class SyncEngine {
     let known = this.journal.file(root.id, job.relativePath);
     if (job.kind === 'delete') {
       try {
-        await lstat(absolute);
+        await this.look(root, () => lstat(absolute), absolute);
         return;
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
@@ -2689,7 +3185,7 @@ export class SyncEngine {
     }
     let info;
     try {
-      info = await lstat(absolute);
+      info = await this.look(root, () => lstat(absolute), absolute);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return this.abandonUpload(job);
       throw e;
@@ -2749,16 +3245,24 @@ export class SyncEngine {
       if (recapitalized === 'alias') return this.abandonUpload(job);
       if (recapitalized === 'renamed') known = this.journal.file(root.id, job.relativePath);
     }
-    if (root.mode === 'sync' && !known && (await this.renamedFrom(root, job.relativePath)))
+    if (
+      root.mode === 'sync' &&
+      !known &&
+      (await this.renamedFrom(root, job.relativePath, info.size))
+    )
       return this.abandonUpload(job);
     // Set when another backed up file here has this one's name in other capitals.
     let cloudName: string | undefined;
     let planBackup: UploadPlan['backup'] = backup;
     if (root.mode === 'backup') {
-      await safeParents(root.localPath, job.relativePath, false);
+      await this.look(
+        root,
+        () => safeParents(root.localPath, job.relativePath, false),
+        contained(root.localPath, job.relativePath),
+      );
       const remote = known
         ? ((await this.api.request(`/v1/drive/items/${known.itemId}`)).item as DriveItem)
-        : await this.child(parentId, path.basename(absolute));
+        : await this.child(parentId, path.basename(absolute), true);
       const own = path.basename(absolute).normalize('NFC');
       if (remote?.type === 'FILE' && (remote.sourceName ?? remote.name).normalize('NFC') !== own) {
         if (known) throw new Error('This backed up file was renamed in harbor0.');
@@ -2786,7 +3290,13 @@ export class SyncEngine {
         this.journal.putFile(known);
       }
     }
-    const hash = await hashFile(absolute);
+    // A retry of a file unchanged since it was last hashed uses that hash rather than reading
+    // the whole file again; uploadFile checks the file's size and time again before using it.
+    const hashed = job.payload.upload as UploadState | undefined;
+    const hash =
+      hashed?.hash && hashed.size === info.size && hashed.mtime === info.mtimeMs
+        ? hashed.hash
+        : await hashFile(absolute);
     if (job.payload.relayVersion && known) {
       if (known.hash !== hash) {
         // An edit arriving while a relay request is queued is still a normal local edit.
@@ -2811,7 +3321,7 @@ export class SyncEngine {
     const state = (job.payload.upload ??= { operationId: job.id }) as UploadState;
     // Reuse this checksum only when the file remained stable during hashing.
     // uploadFile checks these attributes again before using it.
-    const hashedInfo = await lstat(absolute);
+    const hashedInfo = await this.look(root, () => lstat(absolute), absolute);
     if (!state.uploadId && info.size === hashedInfo.size && info.mtimeMs === hashedInfo.mtimeMs) {
       state.hash = hash;
       state.size = info.size;
@@ -2819,7 +3329,7 @@ export class SyncEngine {
     }
     const verifyBackupQuiet = async () => {
       if (root.mode !== 'backup' || job.payload.backupManual) return;
-      const current = await lstat(absolute);
+      const current = await this.look(root, () => lstat(absolute), absolute);
       const queued = this.journal.job(job.id);
       if (!backupReady(current.mtimeMs, queued?.payload.observedAt ?? job.payload.observedAt ?? 0))
         throw new FileChangedError(
@@ -2895,7 +3405,11 @@ export class SyncEngine {
           path.posix.dirname(job.relativePath),
           conflictName(path.basename(absolute), this.deviceName(), job.id),
         );
-        await rename(absolute, contained(root.localPath, conflict));
+        await this.look(
+          root,
+          () => rename(absolute, contained(root.localPath, conflict)),
+          absolute,
+        );
         this.conflict(root, job.relativePath, conflict);
         this.journal.enqueue(root.id, conflict, 'upsert');
         const remote = known
@@ -2967,13 +3481,13 @@ export class SyncEngine {
   private async preserve(root: Root, relative: string, knownHash: string | null) {
     const full = contained(root.localPath, relative);
     try {
-      const info = await lstat(full);
+      const info = await this.look(root, () => lstat(full), full);
       if (info.isFile() && (await hashFile(full)) !== knownHash) {
         const conflict = path.posix.join(
           path.posix.dirname(relative),
           conflictName(path.basename(full), this.deviceName(), crypto.randomUUID()),
         );
-        await rename(full, contained(root.localPath, conflict));
+        await this.look(root, () => rename(full, contained(root.localPath, conflict)), full);
         this.conflict(root, relative, conflict);
         this.journal.enqueue(root.id, conflict, 'upsert');
         return true;
@@ -2989,10 +3503,12 @@ export class SyncEngine {
    * nothing is uploaded again, and the cloud copy never leaves, even when storage is full.
    */
   private async renamedTo(root: Root, known: LocalFile) {
-    for (const other of this.journal.jobsOfKind(root.id, 'upsert'))
+    // Without a size and a hash there is nothing to tell the same content by.
+    if (!known.hash || known.sizeBytes === undefined) return false;
+    // A file seen at a different size cannot hold the same content: only the queued files of
+    // this one's size (and those whose size wasn't seen) are looked at.
+    for (const other of this.journal.jobsOfSize(root.id, 'upsert', known.sizeBytes))
       if (
-        // A file seen at a different size cannot hold the same content; skip reading it.
-        (other.payload.entry?.sizeBytes ?? known.sizeBytes) === known.sizeBytes &&
         !this.journal.file(root.id, other.relativePath) &&
         (await this.sameContent(root, other.relativePath, known)) &&
         (await this.moveRemote(root, known, other.relativePath))
@@ -3002,10 +3518,16 @@ export class SyncEngine {
       }
     return false;
   }
-  private async renamedFrom(root: Root, relative: string) {
-    for (const other of this.journal.jobsOfKind(root.id, 'delete')) {
+  private async renamedFrom(root: Root, relative: string, sizeBytes: number) {
+    // Only the queued deletions of files this size (and those queued before sizes were kept).
+    for (const other of this.journal.jobsOfSize(root.id, 'delete', sizeBytes)) {
       const known = this.journal.file(root.id, other.relativePath);
-      if (known?.type !== 'FILE' || (await this.exists(root, other.relativePath))) continue;
+      if (
+        known?.type !== 'FILE' ||
+        known.sizeBytes !== sizeBytes ||
+        (await this.exists(root, other.relativePath))
+      )
+        continue;
       if (
         (await this.sameContent(root, relative, known)) &&
         (await this.moveRemote(root, known, relative))
@@ -3018,7 +3540,11 @@ export class SyncEngine {
   }
   private async exists(root: Root, relative: string) {
     try {
-      await lstat(contained(root.localPath, relative));
+      await this.look(
+        root,
+        () => lstat(contained(root.localPath, relative)),
+        contained(root.localPath, relative),
+      );
       return true;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
@@ -3030,10 +3556,11 @@ export class SyncEngine {
     if (!known.hash || known.sizeBytes === undefined) return false;
     const full = contained(root.localPath, relative);
     try {
-      const info = await lstat(full);
+      const info = await this.look(root, () => lstat(full), full);
       if (!info.isFile() || info.size !== known.sizeBytes) return false;
       return (await hashFile(full)) === known.hash;
-    } catch {
+    } catch (error) {
+      notAnswering(error);
       return false;
     }
   }
@@ -3055,18 +3582,25 @@ export class SyncEngine {
     const directory = path.posix.dirname(relative);
     const name = path.posix.basename(relative);
     const fold = (value: string) => value.normalize('NFC').toLowerCase();
-    const previous = this.journal
-      .files(root.id)
-      .find(
-        (file) =>
-          file.type === type &&
-          file.relativePath !== relative &&
-          path.posix.dirname(file.relativePath) === directory &&
-          fold(path.posix.basename(file.relativePath)) === fold(name),
-      );
+    // Only this folder's own records are read, and kept for the files that follow: new files
+    // come a folder at a time, and reading every record of the synced folder for each of them
+    // took longer than uploading them. Records saved or removed meanwhile are added to what is
+    // kept as they happen (see spellingChanged).
+    if (this.spellings?.rootId !== root.id || this.spellings.directory !== directory) {
+      const names = new Map<string, Set<string>>();
+      for (const file of this.journal.children(root.id, directory === '.' ? '' : directory)) {
+        const folded = fold(path.posix.basename(file.relativePath));
+        names.set(folded, (names.get(folded) ?? new Set()).add(file.relativePath));
+      }
+      this.spellings = { rootId: root.id, directory, names };
+    }
+    const previous = [...(this.spellings.names.get(fold(name)) ?? [])]
+      .filter((other) => other !== relative)
+      .map((other) => this.journal.file(root.id, other))
+      .find((file) => file?.type === type);
     if (!previous) return false;
     const parent = directory === '.' ? root.localPath : contained(root.localPath, directory);
-    const listed = await readdir(parent);
+    const listed = await this.look(root, () => readdir(parent), parent);
     const current = listed.includes(name);
     const old = listed.includes(path.posix.basename(previous.relativePath));
     if (current && !old) return (await this.moveRemote(root, previous, relative)) && 'renamed';
@@ -3088,8 +3622,9 @@ export class SyncEngine {
       const parent = actual.length ? contained(root.localPath, actual.join('/')) : root.localPath;
       let listed: string[];
       try {
-        listed = await readdir(parent);
-      } catch {
+        listed = await this.look(root, () => readdir(parent), parent);
+      } catch (error) {
+        notAnswering(error);
         return false;
       }
       if (listed.includes(segment)) {
@@ -3118,7 +3653,11 @@ export class SyncEngine {
   }
   /** Moves and renames `known`'s cloud item to `relative`; false when the cloud refuses. */
   private async moveRemote(root: Root, known: LocalFile, relative: string) {
-    const info = await lstat(contained(root.localPath, relative));
+    const info = await this.look(
+      root,
+      () => lstat(contained(root.localPath, relative)),
+      contained(root.localPath, relative),
+    );
     const oldDir = path.posix.dirname(known.relativePath);
     const oldParent = oldDir === '.' ? root.remoteId : this.journal.file(root.id, oldDir)?.itemId;
     const name = path.posix.basename(relative);
@@ -3181,11 +3720,12 @@ export class SyncEngine {
         if (entry.type === 'FILE') {
           if (
             (await this.matchesDisk(root, entry)) ||
-            ((await lstat(full)).isFile() && (await hashFile(full)) === entry.hash)
+            ((await this.look(root, () => lstat(full), full)).isFile() &&
+              (await hashFile(full)) === entry.hash)
           )
-            await rm(full, { force: true });
-        } else if ((await readdir(full)).every(metadataSegment))
-          await rm(full, { recursive: true });
+            await this.look(root, () => rm(full, { force: true }), full);
+        } else if ((await this.look(root, () => readdir(full), full)).every(metadataSegment))
+          await this.look(root, () => rm(full, { recursive: true }), full);
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
       }
@@ -3194,11 +3734,16 @@ export class SyncEngine {
   /** The journal's copy is still the one on disk: same size and time, or a folder present. */
   private async matchesDisk(root: Root, known: LocalFile) {
     try {
-      const info = await lstat(contained(root.localPath, known.relativePath));
+      const info = await this.look(
+        root,
+        () => lstat(contained(root.localPath, known.relativePath)),
+        contained(root.localPath, known.relativePath),
+      );
       return known.type === 'FOLDER'
         ? info.isDirectory()
         : info.isFile() && info.size === known.sizeBytes && info.mtimeMs === known.mtimeMs;
-    } catch {
+    } catch (error) {
+      notAnswering(error);
       return false;
     }
   }
@@ -3208,19 +3753,20 @@ export class SyncEngine {
     const full = contained(root.localPath, known.relativePath);
     if (known.type === 'FILE') {
       await this.preserve(root, known.relativePath, known.hash);
-      await rm(full, { force: true });
+      await this.look(root, () => rm(full, { force: true }), full);
     } else {
       // Files the cloud already has go with the folder; anything else (unsynced work) is kept
       // in a copy beside the old location, which is excluded from further syncing.
       try {
         await this.removeSynced(root, known.relativePath);
-        if ((await readdir(full)).every(metadataSegment)) await rm(full, { recursive: true });
+        if ((await this.look(root, () => readdir(full), full)).every(metadataSegment))
+          await this.look(root, () => rm(full, { recursive: true }), full);
         else {
           const kept = path.posix.join(
             path.posix.dirname(known.relativePath),
             recoveredName(path.basename(full), new Date()),
           );
-          await rename(full, contained(root.localPath, kept));
+          await this.look(root, () => rename(full, contained(root.localPath, kept)), full);
           this.recovered(root, known.relativePath, kept);
         }
       } catch (e) {
@@ -3288,24 +3834,33 @@ export class SyncEngine {
       !(await this.exists(root, relative))
     )
       return;
-    const destination = await safeParents(root.localPath, relative);
+    const destination = await this.look(
+      root,
+      () => safeParents(root.localPath, relative),
+      contained(root.localPath, relative),
+    );
     if (known && known.relativePath !== relative) {
       const previous = contained(root.localPath, known.relativePath);
-      const blocking = await lstat(destination).catch((e) => {
+      const blocking = await this.look(root, () => lstat(destination), destination).catch((e) => {
         if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
         throw e;
       });
       // A capitalization change: macOS and Windows disks resolve the new name to the item itself.
       const itself =
         blocking &&
-        (await lstat(previous).then(
-          (own) => own.dev === blocking.dev && own.ino === blocking.ino,
-          () => false,
+        (await this.look(
+          root,
+          () =>
+            lstat(previous).then(
+              (own) => own.dev === blocking.dev && own.ino === blocking.ino,
+              () => false,
+            ),
+          previous,
         ));
       if (blocking && !itself)
         throw new Error('A local item blocks a remote move. Move it aside to continue safely.');
       try {
-        await rename(previous, destination);
+        await this.look(root, () => rename(previous, destination), previous);
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
       }
@@ -3313,7 +3868,7 @@ export class SyncEngine {
       if (known.type === 'FOLDER') this.moveChildren(root, known.relativePath, relative);
     }
     if (item.type === 'FOLDER') {
-      await mkdir(destination, { recursive: true });
+      await this.look(root, () => mkdir(destination, { recursive: true }), destination);
       this.journal.putFile({
         rootId: root.id,
         relativePath: relative,
@@ -3344,7 +3899,7 @@ export class SyncEngine {
           revision: item.revision,
           hash,
           type: 'FILE',
-          ...(await localStat(destination)),
+          ...(await this.look(root, () => localStat(destination), destination)),
         });
         this.receipts.queue(root, relative, item, hash);
         this.waiting.delete(item.id);
@@ -3377,6 +3932,8 @@ export class SyncEngine {
       total: item.sizeBytes,
     };
     this.emit();
+    // A download into a drive or share that stopped answering is handled like a read that
+    // stalled there: see readFailed.
     const hash = await downloadFile(
       this.api,
       { driveItemId: item.id, versionId: item.currentVersionId! },
@@ -3394,7 +3951,9 @@ export class SyncEngine {
       async () => {
         await this.preserve(root, relative, known?.hash ?? null);
       },
-    );
+    ).catch((error: unknown) => {
+      throw this.readFailed(root, error, destination);
+    });
     this.journal.putFile({
       rootId: root.id,
       relativePath: relative,
@@ -3402,7 +3961,7 @@ export class SyncEngine {
       revision: item.revision,
       hash,
       type: 'FILE',
-      ...(await localStat(destination)),
+      ...(await this.look(root, () => localStat(destination), destination)),
     });
     this.receipts.queue(root, relative, item, hash);
     this.waiting.delete(item.id);

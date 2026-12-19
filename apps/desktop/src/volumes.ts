@@ -131,6 +131,47 @@ export async function isNetwork(root: string): Promise<boolean> {
   return NETWORK_FS.has(line?.match(/ \(([^,)]+)/)?.[1] ?? '');
 }
 
+// macFUSE's own types: sshfs and other FUSE file systems on a Mac, usually served from elsewhere.
+const MAC_FUSE_FS = new Set(['macfuse', 'osxfuse']);
+/**
+ * Where network shares (and, on a Mac, FUSE file systems) are mounted now, from the mount table:
+ * reading it never touches the shares themselves. None on Windows, where a share is its own
+ * drive letter or \\server\share path rather than a folder inside another drive.
+ */
+async function networkMounts(): Promise<string[]> {
+  if (process.platform === 'linux')
+    return (await linuxMounts())
+      .filter((mount) => LINUX_NETWORK_FS.has(mount.type))
+      .map((mount) => mount.at);
+  if (process.platform !== 'darwin') return [];
+  return (await mountTable()).split('\n').flatMap((line) => {
+    // "source on /mount point (type, options…)"; the mount point may itself hold " on ".
+    const match = line.match(/^.*? on (.+) \(([^,)]+)/);
+    return match && (NETWORK_FS.has(match[2]) || MAC_FUSE_FS.has(match[2])) ? [match[1]] : [];
+  });
+}
+const within = (folder: string, at: string) =>
+  folder === at || folder.startsWith(at.endsWith('/') ? at : `${at}/`);
+/**
+ * Network shares mounted inside this folder (an sshfs mount in a backed-up home folder, say),
+ * nearest the folder first. Each is its own place to the sync engine: one that stops answering
+ * is skipped, and the rest of the folder goes on.
+ */
+export async function networkMountsInside(folder: string): Promise<string[]> {
+  const found = new Set(
+    (await networkMounts()).filter((at) => at !== folder && within(at, folder)),
+  );
+  return [...found].sort((a, b) => a.length - b.length);
+}
+/**
+ * The network share this folder is on, wherever it is mounted (sshfs in a home folder rather
+ * than under /media or /Volumes, say); null when it is on none.
+ */
+export async function networkMountHolding(folder: string): Promise<string | null> {
+  const holding = (await networkMounts()).filter((at) => within(folder, at));
+  return holding.sort((a, b) => b.length - a.length)[0] ?? null;
+}
+
 const known = new Map<string, { key: string; id: string | null }>();
 /**
  * A stable id for the mounted drive: the volume serial on Windows, the volume UUID on macOS, the
@@ -165,8 +206,20 @@ export async function volumeId(root: string): Promise<string | null> {
  * /dev/disk/by-uuid. Null when nothing is mounted there, or for shares and file systems without
  * one: those are not checked.
  */
+/**
+ * Whether a Linux mount is a FUSE file system opened from a file. ntfs-3g and exfat-fuse are
+ * FUSE too, but opened from a device (/dev/sdb1): those are known by their UUID like any drive.
+ */
+export const openedFromFile = (mount: { type: string; source: string }) =>
+  mount.type.startsWith('fuse') &&
+  path.posix.isAbsolute(mount.source) &&
+  !mount.source.startsWith('/dev/');
 async function linuxVolumeId(root: string): Promise<string | null> {
   const mount = await linuxMount(root);
+  // A FUSE file system opened from a file rather than a device (dislocker's dislocker-file for a
+  // BitLocker drive, say) has no UUID; the file it was opened from names it instead, so the
+  // folder can still follow it to another mount point.
+  if (mount && openedFromFile(mount)) return `source:${mount.source}`;
   if (!mount?.source.startsWith('/dev/')) return null;
   const device = await realpath(mount.source).catch(() => null);
   if (!device) return null;
@@ -177,15 +230,53 @@ async function linuxVolumeId(root: string): Promise<string | null> {
   return null;
 }
 
-/** Where a drive is mounted now, if it is connected at all. */
-export async function findVolume(id: string): Promise<string | null> {
+// Drives that didn't answer when asked for their id, until they do; see findVolume.
+const unanswered = new Set<string>();
+const VOLUME_ID_TIMEOUT_MS = 10_000;
+
+/**
+ * Where a drive is mounted now, if it is connected at all. Every drive is asked for its id: on
+ * Windows every drive letter, on macOS everything in /Volumes. Network shares are left out (the
+ * drives looked for are disks, and a share has no id to match), and a drive that doesn't answer
+ * in time is passed over, and not asked again until it answers. A mapped network drive whose
+ * server is away can take minutes to answer, and each search used to wait for it and leave one
+ * of the app's few file threads (four on Windows) stuck on it.
+ */
+export async function findVolume(
+  id: string,
+  {
+    ask = volumeId,
+    timeoutMs = VOLUME_ID_TIMEOUT_MS,
+    candidates,
+  }: {
+    ask?: (root: string) => Promise<string | null>;
+    timeoutMs?: number;
+    /** For tests: the drives to look at. */
+    candidates?: string[];
+  } = {},
+): Promise<string | null> {
   const roots =
-    process.platform === 'win32'
+    candidates ??
+    (process.platform === 'win32'
       ? [...'DEFGHIJKLMNOPQRSTUVWXYZ'].map((letter) => `${letter}:\\`)
       : process.platform === 'linux'
         ? (await linuxMounts()).map((mount) => mount.at)
-        : (await readdir('/Volumes').catch(() => [])).map((name) => `/Volumes/${name}`);
-  for (const root of roots)
-    if (volumeRoot(root) === root && (await volumeId(root)) === id) return root;
+        : (await readdir('/Volumes').catch(() => [])).map((name) => `/Volumes/${name}`));
+  for (const root of roots) {
+    if (volumeRoot(root) !== root || unanswered.has(root) || (await isNetwork(root))) continue;
+    const asking = ask(root);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<'late'>(
+      (resolve) => (timer = setTimeout(() => resolve('late'), timeoutMs)),
+    );
+    const answer = await Promise.race([asking.catch(() => null), late]);
+    clearTimeout(timer);
+    if (answer === 'late') {
+      unanswered.add(root);
+      void asking.finally(() => unanswered.delete(root)).catch(() => {});
+      continue;
+    }
+    if (answer === id) return root;
+  }
   return null;
 }

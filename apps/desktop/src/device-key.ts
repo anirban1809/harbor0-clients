@@ -13,6 +13,12 @@ import type { Journal } from './journal';
 export type Sealer = { seal(value: string): string; open(sealed: string): string };
 
 /**
+ * The saved key is there but the keychain can't open it. The key is left as it is, so this
+ * computer keeps its identity, and the backups it owns, once the right keychain is back.
+ */
+export class DeviceKeyUnreadable extends Error {}
+
+/**
  * Each account journal holds its own ECDSA P-256 key, so installations are
  * not linkable across accounts. New journals use the key's fingerprint as
  * their devicePublicId; older ones keep their ID and the server pins the key
@@ -26,15 +32,27 @@ export class DeviceKey {
     readonly fingerprint: string,
   ) {}
 
-  static load(journal: Journal, sealer: Sealer) {
+  /**
+   * This computer's key for the account. When the saved key can't be opened, it throws
+   * DeviceKeyUnreadable and changes nothing, unless `replace` is set: the person chose to set
+   * this computer up as new, so a new key and identity take the old one's place.
+   */
+  static load(journal: Journal, sealer: Sealer, { replace = false } = {}) {
     const sealed = journal.get<string>('deviceKey');
     if (sealed) {
+      let opened: string | undefined;
       try {
-        return DeviceKey.from(journal, createPrivateKey(sealer.open(sealed)));
+        opened = sealer.open(sealed);
       } catch {
-        // A lost keychain entry cannot prove the old identity, so start a new one.
-        journal.set('publicId', null);
+        // The keychain can't open the key, for example because it was reset.
       }
+      if (opened !== undefined) {
+        return DeviceKey.from(journal, createPrivateKey(opened));
+      }
+      if (!replace) {
+        throw new DeviceKeyUnreadable('This computer’s saved key can’t be opened.');
+      }
+      journal.set('publicId', null);
     }
     const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
     const key = DeviceKey.from(journal, privateKey);

@@ -4,12 +4,15 @@ import path from 'node:path';
 import { SESSION_DURATION_SECONDS } from '@harbor/api-client';
 import type { SavedSession } from './session';
 
+// Once the keychain answered, it is not asked again: on Linux each question is a call to the
+// keyring service that the whole app waits on, and the window asks on every status update.
+let keychainFound = false;
 /** Whether secrets can be stored encrypted; harbor0 never stores them in plain text. */
 export function keychainReady() {
-  return (
+  keychainFound ||=
     safeStorage.isEncryptionAvailable() &&
-    !(process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')
-  );
+    !(process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text');
+  return keychainFound;
 }
 /** Why harbor0 can't sign in on this computer, or undefined when it can. */
 export function keychainProblem() {
@@ -19,6 +22,13 @@ export function keychainProblem() {
     : 'Enable an OS keychain before signing in. harbor0 will not store unencrypted credentials.';
 }
 const keychainMissing = () => new Error(keychainProblem());
+/** Shown on the sign-in page when the keychain can't open this computer's saved identity. */
+export function deviceKeyProblem() {
+  if (process.platform === 'linux') {
+    return 'harbor0 couldn’t open this computer’s saved identity with the keyring. This usually means the keyring was reset, or a different keyring is unlocked in this session. Unlock the keyring harbor0 used before, then restart harbor0. Your files and backups in harbor0 are safe.';
+  }
+  return 'harbor0 couldn’t open this computer’s saved identity with the keychain. This usually means the keychain was reset or harbor0’s entry in it was removed. Restore it, then restart harbor0. Your files and backups in harbor0 are safe.';
+}
 
 /** Writes a value encrypted with the OS keychain, readable only by this user. */
 export async function writeSealed(file: string, value: unknown) {

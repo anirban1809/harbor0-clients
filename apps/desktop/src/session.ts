@@ -6,13 +6,32 @@ export type SavedSession = { refreshToken: string; expiresAt: number };
 /** A failed session renewal, as opposed to a failed request made with the session. */
 export class RenewalError extends ApiError {}
 
+// A renewal that hasn't answered in this long is treated as the server being unavailable; the
+// window waits on it, so it must not hang for minutes on a half-working connection.
+export const RENEWAL_TIMEOUT_MS = 30_000;
+
 /** Exchanges a refresh token for new tokens; a server outage is not reported as signed out. */
-export async function requestRenewal(apiUrl: string, refreshToken: string): Promise<Tokens> {
-  const response = await fetch(apiUrl + '/v1/auth/refresh', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ refreshToken }),
-  });
+export async function requestRenewal(
+  apiUrl: string,
+  refreshToken: string,
+  timeout = RENEWAL_TIMEOUT_MS,
+): Promise<Tokens> {
+  let response: Response;
+  try {
+    response = await fetch(apiUrl + '/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken }),
+      signal: AbortSignal.timeout(timeout),
+    });
+  } catch (error) {
+    if ((error as Error).name !== 'TimeoutError') throw error;
+    throw new RenewalError(
+      'BACKEND_UNAVAILABLE',
+      'harbor0 is temporarily unavailable. Try again in a moment.',
+      503,
+    );
+  }
   // A gateway error page is not JSON; it means the server is unavailable, not signed out.
   const data = await response.json().catch(() => undefined);
   if (!response.ok || !data) {

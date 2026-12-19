@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -262,7 +262,7 @@ describe('WebDAV server inside the app', () => {
       password: 'secret',
       port: 0,
       readOnly: true,
-      tempDir: os.tmpdir(),
+      tempDir: await mkdtemp(path.join(os.tmpdir(), 'drive-dav-')),
     });
     await dav.start();
     base = `http://127.0.0.1:${dav.port}`;
@@ -270,6 +270,123 @@ describe('WebDAV server inside the app', () => {
     expect((await request('/Docs/new.txt', { method: 'PUT', body: 'x' })).status).toBe(403);
     expect((await request('/Docs', { method: 'DELETE' })).status).toBe(403);
     expect(await (await request('/Docs/notes%20%26%20plans.txt')).text()).toBe('hello world');
+  });
+
+  it('starting removes only its own leftover waiting files, never the folder or anything else in it', async () => {
+    const start = async (tempDirIsOwn: boolean) => {
+      await dav.stop();
+      const tempDir = await mkdtemp(path.join(os.tmpdir(), 'drive-dav-'));
+      const own = 'harbor0-dav-123e4567-e89b-42d3-a456-426614174000';
+      const older = '123e4567-e89b-42d3-a456-426614174001';
+      await mkdir(path.join(tempDir, 'someone-elses-folder'));
+      // A folder that happens to have the waiting-file name is not a waiting file.
+      await mkdir(path.join(tempDir, 'harbor0-dav-123e4567-e89b-42d3-a456-426614174002'));
+      for (const name of [own, older, 'notes.txt', 'someone-elses-folder/keep.txt'])
+        await writeFile(path.join(tempDir, name), 'x');
+      dav = new DriveDav({
+        drive: memory.drive,
+        username: 'harbor0',
+        password: 'secret',
+        port: 0,
+        tempDir,
+        tempDirIsOwn,
+      });
+      await dav.start();
+      return (await readdir(tempDir, { recursive: true })).sort();
+    };
+    const kept = [
+      'harbor0-dav-123e4567-e89b-42d3-a456-426614174002',
+      'notes.txt',
+      'someone-elses-folder',
+      path.join('someone-elses-folder', 'keep.txt'),
+    ];
+    // In a folder that may be shared, files under the name older versions used are left alone.
+    expect(await start(false)).toEqual(['123e4567-e89b-42d3-a456-426614174001', ...kept].sort());
+    expect(await start(true)).toEqual(kept.sort());
+  });
+
+  it('takes files no faster than they go up once the waiting area is full, and still takes them all', async () => {
+    await dav.stop();
+    dav = new DriveDav({
+      drive: memory.drive,
+      username: 'harbor0',
+      password: 'secret',
+      port: 0,
+      tempDir: await mkdtemp(path.join(os.tmpdir(), 'drive-dav-')),
+      // Room for one small file at a time.
+      spoolLimitBytes: 6,
+    });
+    await dav.start();
+    base = `http://127.0.0.1:${dav.port}`;
+    root = base + '/harbor0';
+    const names = ['one.txt', 'two.txt', 'three.txt', 'four.txt'];
+    const answers = await Promise.all(
+      names.map((name) => request(`/Docs/${name}`, { method: 'PUT', body: 'four' })),
+    );
+    expect(answers.map((answer) => answer.status)).toEqual([201, 201, 201, 201]);
+    await dav.settled();
+    expect(memory.calls.filter((c) => c.startsWith('write')).sort()).toEqual(
+      names.map((name) => `write ${name}`).sort(),
+    );
+  });
+
+  it('keeps only so many folder listings and junk files in memory, and still answers for the rest', async () => {
+    await dav.stop();
+    dav = new DriveDav({
+      drive: memory.drive,
+      username: 'harbor0',
+      password: 'secret',
+      port: 0,
+      tempDir: await mkdtemp(path.join(os.tmpdir(), 'drive-dav-')),
+      listingsKept: 20,
+      // Room for about 60 junk files of 1 KiB.
+      junkKeptBytes: 60 * 1024,
+    });
+    await dav.start();
+    base = `http://127.0.0.1:${dav.port}`;
+    root = base + '/harbor0';
+    const held = dav as unknown as {
+      folders: Map<string, unknown>;
+      local: Map<string, Map<string, { data: Buffer }>>;
+    };
+    // A program walking the whole drive: 200 folders, each listed once.
+    for (let n = 0; n < 200; n++) memory.add(null, `folder-${n}`);
+    for (let n = 0; n < 200; n++) {
+      const listed = await request(`/folder-${n}/`, {
+        method: 'PROPFIND',
+        headers: { Depth: '1' },
+      });
+      expect(listed.status).toBe(207);
+      expect(held.folders.size).toBeLessThanOrEqual(21);
+    }
+    // One forgotten is simply read again.
+    memory.add(
+      [...memory.entries.values()].find((e) => e.name === 'folder-0')!.id,
+      'inside.txt',
+      Buffer.from('x'),
+    );
+    const again = await request('/folder-0/', { method: 'PROPFIND', headers: { Depth: '1' } });
+    expect(await again.text()).toContain('inside.txt');
+
+    // Finder copying 300 files: one junk file beside each.
+    for (let n = 0; n < 300; n++) {
+      const put = await request(`/Docs/._photo-${n}.jpg`, {
+        method: 'PUT',
+        body: Buffer.alloc(1024, n),
+      });
+      expect(put.status).toBe(201);
+    }
+    const kept = [...held.local.values()].flatMap((files) => [...files.values()]);
+    const bytes = kept.reduce((sum, file) => sum + file.data.length, 0);
+    // Checked every 100 files, so at most the limit and 100 more are ever held.
+    expect(bytes).toBeLessThanOrEqual(160 * 1024);
+    expect(bytes).toBeGreaterThan(0);
+    // The newest are still there to read; the oldest answer as not found. Nothing went to the cloud.
+    expect((await request('/Docs/._photo-299.jpg')).status).toBe(200);
+    expect((await request('/Docs/._photo-0.jpg')).status).toBe(404);
+    expect(memory.calls.filter((c) => c.startsWith('write'))).toEqual([]);
+    // Folders that were only looked in hold nothing.
+    expect(held.local.size).toBeLessThanOrEqual(2);
   });
 
   it('uploads a file Finder or Explorer creates empty only once, with its content', async () => {
@@ -320,7 +437,7 @@ describe('WebDAV server inside the app', () => {
       password: 'secret',
       port: 0,
       mountSecret: 'k3y',
-      tempDir: os.tmpdir(),
+      tempDir: await mkdtemp(path.join(os.tmpdir(), 'drive-dav-')),
     });
     await dav.start();
     base = `http://127.0.0.1:${dav.port}`;
