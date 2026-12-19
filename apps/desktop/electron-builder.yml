@@ -38,6 +38,11 @@ linux:
   executableName: harbor0
   # Names the window after harbor0.desktop, so docks group it with the launcher.
   syncDesktopName: true
+# The default AppImage runtime needs libfuse2, and on arm64 also an unversioned libz.so that only
+# zlib's developer package installs, so the arm64 AppImage didn't start on a stock Ubuntu. This
+# toolset's runtime is static and needs neither.
+toolsets:
+  appimage: '1.0.3'
 # electron-builder's default package dependencies plus ALSA and GBM, which Electron also loads at
 # start; desktops have them, minimal installs don’t. Ubuntu 24.04 renamed libasound2 to libasound2t64,
 # which goes first: apt would otherwise take a libasound2 stub (liboss4-salsa-asound2) for it.
