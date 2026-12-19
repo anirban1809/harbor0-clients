@@ -134,6 +134,73 @@ it('syncs a local rename or move as a move of the cloud item, even with storage 
   ]);
 });
 
+it.each(['the new files first', 'the deletions first'])(
+  'moves a whole folder of files in the cloud, reported with %s, comparing each file only with those of its size',
+  async (order) => {
+    const { computers, folder, cloud } = await twoComputers();
+    const [first] = computers;
+    const count = 40;
+    const names = Array.from({ length: count }, (_, n) => `photo-${n}.jpg`);
+    await mkdir(path.join(first.localPath, 'Old'));
+    first.journal.enqueue(first.root.id, 'Old', 'upsert');
+    // Every file its own size, as photos have.
+    for (const [n, name] of names.entries()) {
+      await writeFile(path.join(first.localPath, 'Old', name), 'x'.repeat(100 + n));
+      first.journal.enqueue(first.root.id, `Old/${name}`, 'upsert');
+    }
+    await tick(first);
+    const oldFolder = (await cloud.list(folder.id)).items.find((i) => i.name === 'Old')!;
+    const before = new Map((await cloud.list(oldFolder.id)).items.map((i) => [i.name, i.id]));
+    expect(before.size).toBe(count);
+
+    await rename(path.join(first.localPath, 'Old'), path.join(first.localPath, 'New'));
+    // Queued with each file's size, as the watcher and the scans do.
+    const added = () => {
+      first.journal.enqueue(first.root.id, 'New', 'upsert');
+      for (const [n, name] of names.entries())
+        first.journal.enqueue(first.root.id, `New/${name}`, 'upsert', {
+          type: 'FILE',
+          sizeBytes: 100 + n,
+          updatedAt: new Date().toISOString(),
+        });
+    };
+    const removed = () => {
+      for (const name of names) first.journal.enqueue(first.root.id, `Old/${name}`, 'delete');
+      first.journal.enqueue(first.root.id, 'Old', 'delete');
+    };
+    if (order === 'the new files first') {
+      added();
+      removed();
+    } else {
+      removed();
+      added();
+    }
+    // How often a file on disk is looked at or read to see whether it is the renamed one.
+    type Inside = {
+      exists: (...args: unknown[]) => Promise<boolean>;
+      sameContent: (...args: unknown[]) => Promise<boolean>;
+    };
+    const inside = first.engine as unknown as Inside;
+    const exists = vi.spyOn(inside, 'exists');
+    const sameContent = vi.spyOn(inside, 'sameContent');
+    await tick(first);
+    await tick(first);
+
+    expect(first.journal.jobs()).toEqual([]);
+    expect(first.engine.state.issues).toEqual([]);
+    const now = (await cloud.list(folder.id)).items;
+    expect(now.map((i) => i.name)).toEqual(['New']);
+    // The same cloud items, moved: nothing was uploaded again.
+    const after = new Map((await cloud.list(now[0].id)).items.map((i) => [i.name, i.id]));
+    expect(after).toEqual(before);
+    // Once per file, not once per pair of files (which is 1,600 here, and 2.5 billion for a
+    // folder of 50,000).
+    // (A few more than the files: the new folder itself is looked at as well.)
+    expect(exists.mock.calls.length).toBeLessThanOrEqual(count + 5);
+    expect(sameContent.mock.calls.length).toBeLessThanOrEqual(count + 5);
+  },
+);
+
 it('treats a rename whose content also changed as a new file and a deletion', async () => {
   const { computers, folder, cloud } = await twoComputers();
   const [first] = computers;

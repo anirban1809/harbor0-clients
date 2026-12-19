@@ -387,7 +387,7 @@ it('retries confirmations while a file-change request remains blocked', async ()
   offline = false;
   await vi.advanceTimersByTimeAsync(6000);
   void engine.tick();
-  await vi.waitFor(() => expect(journal.get('syncReceipts')).toEqual({}));
+  await vi.waitFor(() => expect(journal.receipts()).toEqual({}));
   expect(engine.state.running).toBe(true);
   expect(checks).toBe(1);
   release!();

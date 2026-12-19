@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { mkdir, open, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readdir, rm, stat, statfs, unlink, writeFile } from 'node:fs/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { once } from 'node:events';
 import path from 'node:path';
@@ -77,6 +77,9 @@ export type DriveDavOptions = {
   readOnly?: boolean;
   /** How long a folder listing is reused; changes made through this server clear it at once. */
   listingTtlMs?: number;
+  /** For tests: how many folder listings, and how many bytes of junk files, are kept. */
+  listingsKept?: number;
+  junkKeptBytes?: number;
   /**
    * File Explorer won't send a password over plain HTTP, so it maps
    * `/<mountSecret>/harbor0/` instead, which needs none: the secret in the path stands in for it.
@@ -84,6 +87,13 @@ export type DriveDavOptions = {
   mountSecret?: string;
   /** Where uploads wait while they go up; emptied as each one finishes. */
   tempDir: string;
+  /**
+   * The folder holds nothing but this server's waiting files (the app's own cache folder for its
+   * port), so files left there under the name older versions gave them are removed as well.
+   */
+  tempDirIsOwn?: boolean;
+  /** The most that may wait on disk to be uploaded; see SPOOL_LIMIT_BYTES. */
+  spoolLimitBytes?: number;
   /** The first wait before an upload that failed for a moment is tried again; it doubles. */
   uploadRetryMs?: number;
   /** Uploads under way and just finished, whenever they change; at most a few times a second. */
@@ -117,6 +127,13 @@ type LocalFile = {
   pending?: { parentId: string | null; timer: NodeJS.Timeout };
 };
 const JUNK_MAX_BYTES = 1024 * 1024;
+// Finder writes one beside nearly every file it copies, and they were kept for as long as the
+// server ran: copying a large library left hundreds of megabytes in memory. Past either limit
+// the oldest are forgotten (they hold only Finder's own view settings and file attributes).
+const JUNK_KEPT_BYTES = 32 * 1024 * 1024;
+const JUNK_KEPT_FILES = 2000;
+// How many junk files are saved between looks at those limits.
+const JUNK_CHECK_EVERY = 100;
 const EMPTY_FILE_WAIT_MS = 30_000;
 
 /**
@@ -134,8 +151,25 @@ type Upload = {
   done: Promise<void>;
 };
 const UPLOAD_CONCURRENCY = 3;
+// Files are taken at the speed of the local disk and go up at the speed of the connection, so
+// what waits on disk is limited: past this much, the next file is only taken once earlier ones
+// have gone up. (One file larger than this is still taken, alone.)
+const SPOOL_LIMIT_BYTES = 8 * 1024 ** 3;
+// How this server names the files it keeps waiting; removeLeftovers deletes nothing else.
+const SPOOL_FILE_PREFIX = 'harbor0-dav-';
+const SPOOL_FILE_NAME =
+  /^harbor0-dav-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// Before they had that name they were named by a bare random ID; those are only removed from a
+// folder the caller says is this server's alone.
+const OLD_SPOOL_FILE_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// A file is refused when taking it would leave less than this free on the disk it waits on,
+// which is the disk harbor0's own records are on.
+const SPOOL_DISK_FLOOR_BYTES = 2 * 1024 ** 3;
 /** How often uploads are reported, and how long a finished one stays in the report. */
 const UPLOAD_REPORT_MS = 250;
+// With many files going up, a report every 2 ms per file: 1,000 files, every 2 s; 5 s at most.
+const UPLOAD_REPORT_MS_PER_FILE = 2;
+const UPLOAD_REPORT_MAX_MS = 5000;
 const FINISHED_UPLOAD_MS = 15_000;
 const UPLOAD_RETRIES = 8;
 const UPLOAD_RETRY_MS = 2_000;
@@ -162,6 +196,10 @@ type Listing = {
 };
 
 const LISTING_TTL_MS = 10_000;
+// Folder listings kept. A program that walks the whole drive (a search index, an rclone copy)
+// reads every folder once; kept for good, a drive of 100,000 folders stayed in memory whole.
+// Past this many the ones read longest ago are forgotten, and read again if asked for.
+const LISTINGS_KEPT = 500;
 /**
  * The drive's own writes come back as changes within this long. Listings already have them, so
  * those changes don't make every folder stale; one from elsewhere waits until they stop, or at
@@ -249,9 +287,13 @@ export class DriveDav {
   private refreshOwed = false;
   private readers = new Map<string, { at: number; reader: Promise<DavReader> }>();
   private local = new Map<string, Map<string, LocalFile>>();
+  private junkSaved = 0;
   private uploads = new Map<string, Map<string, Upload>>();
   private uploading = 0;
   private waitingToUpload: (() => void)[] = [];
+  /** Bytes waiting on disk to be uploaded, and the files waiting for room to join them. */
+  private spooled = 0;
+  private spoolWaiters: (() => void)[] = [];
   private stopping = false;
   /** Wakes uploads waiting to try again, so stopping doesn't wait out the pause. */
   private wakers = new Set<() => void>();
@@ -274,6 +316,8 @@ export class DriveDav {
   async start() {
     await this.stop();
     this.stopping = false;
+    await this.removeLeftovers();
+    this.spooled = 0;
     const server = createServer((req, res) => void this.handle(req, res));
     // Large uploads and downloads take as long as they take.
     server.requestTimeout = 0;
@@ -292,12 +336,33 @@ export class DriveDav {
     this.server = server;
   }
 
+  /**
+   * Removes files left waiting by a copy of the app that was closed or killed mid-upload: nothing
+   * will ever send them, and they would stay on the disk for good. Only plain files with the
+   * name this server gives its own waiting files are deleted, one by one: never the folder,
+   * a subfolder, or any other file in it, whatever folder it was given.
+   */
+  private async removeLeftovers() {
+    const entries = await readdir(this.options.tempDir, { withFileTypes: true }).catch(() => []);
+    const own = (name: string) =>
+      SPOOL_FILE_NAME.test(name) || (!!this.options.tempDirIsOwn && OLD_SPOOL_FILE_NAME.test(name));
+    await Promise.all(
+      entries
+        .filter((entry) => entry.isFile() && own(entry.name))
+        .map((entry) => unlink(path.join(this.options.tempDir, entry.name)).catch(() => {})),
+    );
+  }
+  private waitingFile() {
+    return path.join(this.options.tempDir, SPOOL_FILE_PREFIX + randomUUID());
+  }
+
   async stop() {
     const server = this.server;
     this.server = undefined;
     // Uploads still going finish; those waiting to try again try once more, now.
     this.stopping = true;
     for (const wake of this.wakers) wake();
+    for (const wake of this.spoolWaiters.splice(0)) wake();
     await this.settled();
     // Empty files still waiting for content stay as they were made.
     await Promise.all(
@@ -578,7 +643,50 @@ export class DriveDav {
     entries.catch(() => {
       if (this.folders.get(key)?.entries === entries) this.folders.delete(key);
     });
+    this.trimListings();
     return entries;
+  }
+  /** Forgets the listings read longest ago once too many are kept; see LISTINGS_KEPT. */
+  private trimListings() {
+    const limit = this.options.listingsKept ?? LISTINGS_KEPT;
+    if (this.folders.size <= limit) return;
+    const now = Date.now();
+    for (const [key, failed] of this.listFailures)
+      if (failed.until <= now) this.listFailures.delete(key);
+    // Down to three quarters, so this is not done again for every folder read after.
+    const oldestFirst = [...this.folders].sort(([, a], [, b]) => a.at - b.at);
+    for (const [key, listing] of oldestFirst) {
+      if (this.folders.size <= limit * 0.75) break;
+      if (!listing.refreshing) this.folders.delete(key);
+    }
+  }
+  /** Forgets the oldest junk files once too many are kept; see JUNK_KEPT_BYTES. */
+  private trimJunk() {
+    let bytes = 0;
+    let count = 0;
+    for (const [key, files] of this.local) {
+      // Every folder looked in got an empty map of its own.
+      if (!files.size) this.local.delete(key);
+      for (const file of files.values())
+        if (!file.pending) {
+          bytes += file.data.length;
+          count++;
+        }
+    }
+    const maxBytes = this.options.junkKeptBytes ?? JUNK_KEPT_BYTES;
+    if (bytes <= maxBytes && count <= JUNK_KEPT_FILES) return;
+    // Folders, and the files in each, are gone through in the order they were first written.
+    for (const [key, files] of this.local) {
+      for (const [name, file] of files) {
+        if (bytes <= maxBytes * 0.75 && count <= JUNK_KEPT_FILES * 0.75) return;
+        // A new empty file waiting for its content is not junk.
+        if (file.pending) continue;
+        files.delete(name);
+        bytes -= file.data.length;
+        count--;
+      }
+      if (!files.size) this.local.delete(key);
+    }
   }
   /** Reads a stale listing again in the background; the next request gets the new one. */
   private reread(key: string, folderId: string | null, listing: Listing) {
@@ -685,7 +793,7 @@ export class DriveDav {
     if (!file?.pending) return;
     this.dropLocal(files, key);
     const { parentId } = file.pending;
-    const temp = path.join(this.options.tempDir, randomUUID());
+    const temp = this.waitingFile();
     try {
       if ((await this.children(parentId)).some((e) => same(e.name, file.name))) return;
       await mkdir(this.options.tempDir, { recursive: true, mode: 0o700 });
@@ -796,18 +904,25 @@ export class DriveDav {
     if (isJunk(name)) {
       const data = await readBody(req, JUNK_MAX_BYTES);
       local.files.set(local.key, { name, data, modified: new Date().toISOString() });
+      if (++this.junkSaved % JUNK_CHECK_EVERY === 0) this.trimJunk();
       return this.end(res, local.file ? 204 : 201);
     }
     const existing = (await this.children(parentId)).find((e) => same(e.name, name));
     if (existing?.folder) throw new DavError(405, 'A folder has that name.');
     const modifiedAt = mtime(req.headers['x-oc-mtime']);
     await mkdir(this.options.tempDir, { recursive: true, mode: 0o700 });
-    const temp = path.join(this.options.tempDir, randomUUID());
+    // macOS sends the size in its own header when the body is chunked.
+    const expected =
+      Number(req.headers['content-length'] ?? req.headers['x-expected-entity-length']) || 0;
+    let held = await this.spoolRoom(expected);
+    const temp = this.waitingFile();
     const replaced = !!existing || !!local.file;
     let uploading = false;
     try {
       await pipeline(req, createWriteStream(temp, { mode: 0o600 }));
       const { size } = await stat(temp);
+      this.spooled += size - held;
+      held = size;
       if (!existing && size === 0) this.holdEmpty(local, name);
       else {
         this.dropLocal(local.files, local.key);
@@ -816,7 +931,10 @@ export class DriveDav {
         uploading = true;
       }
     } finally {
-      if (!uploading) await rm(temp, { force: true });
+      if (!uploading) {
+        await rm(temp, { force: true });
+        this.spoolFreed(held);
+      }
     }
     this.end(res, replaced ? 204 : 201, '', modifiedAt ? { 'X-OC-MTime': 'accepted' } : {});
   }
@@ -895,15 +1013,26 @@ export class DriveDav {
         this.waitingToUpload.shift()?.();
         if (files.get(key) === upload) files.delete(key);
         await rm(temp, { force: true });
+        this.spoolFreed(size);
         this.reportUploads();
       }
     })();
     files.set(key, upload);
     this.reportUploads();
   }
-  /** Tells the app what's uploading, a few times a second at most. */
+  /**
+   * Tells the app what's uploading, a few times a second at most, and less often the more files
+   * there are: the whole list is sent each time, and thousands of waiting files sent four times
+   * a second kept both this thread and the app's window busy with nothing else.
+   */
   private reportUploads() {
     if (!this.options.onUploads || this.reportTimer) return;
+    let going = 0;
+    for (const files of this.uploads.values()) going += files.size;
+    const wait = Math.min(
+      UPLOAD_REPORT_MAX_MS,
+      Math.max(UPLOAD_REPORT_MS, (going + this.finished.length) * UPLOAD_REPORT_MS_PER_FILE),
+    );
     this.reportTimer = setTimeout(() => {
       this.reportTimer = undefined;
       const now = Date.now();
@@ -920,8 +1049,31 @@ export class DriveDav {
       this.options.onUploads?.([...going, ...this.finished.map((f) => f.view)]);
       // Finished uploads drop out of the report once they're old.
       if (this.finished.length) setTimeout(() => this.reportUploads(), FINISHED_UPLOAD_MS).unref();
-    }, UPLOAD_REPORT_MS);
+    }, wait);
     this.reportTimer.unref();
+  }
+  /**
+   * Waits until a file of this size may be written to the waiting area, and counts it as there.
+   * Refuses it when the disk is too full to take it.
+   */
+  private async spoolRoom(size: number) {
+    const disk = await statfs(this.options.tempDir).catch(() => null);
+    if (disk && disk.bavail * disk.bsize - size < SPOOL_DISK_FLOOR_BYTES)
+      throw new DavError(
+        507,
+        'This computer’s disk is too full to take the file. Free some space and try again.',
+      );
+    const limit = this.options.spoolLimitBytes ?? SPOOL_LIMIT_BYTES;
+    while (this.spooled > 0 && this.spooled + size > limit) {
+      if (this.stopping) throw new DavError(503, 'The server is stopping. Try again.');
+      await new Promise<void>((resolve) => this.spoolWaiters.push(resolve));
+    }
+    this.spooled += size;
+    return size;
+  }
+  private spoolFreed(size: number) {
+    this.spooled = Math.max(0, this.spooled - size);
+    for (const wake of this.spoolWaiters.splice(0)) wake();
   }
   private async uploadSlot() {
     if (this.uploading >= UPLOAD_CONCURRENCY)
@@ -1098,7 +1250,7 @@ export class DriveDav {
       return;
     }
     await mkdir(this.options.tempDir, { recursive: true, mode: 0o700 });
-    const temp = path.join(this.options.tempDir, randomUUID());
+    const temp = this.waitingFile();
     try {
       const reader = await drive.open(source);
       await writeFile(temp, new Uint8Array(), { mode: 0o600 });

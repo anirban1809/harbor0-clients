@@ -64,6 +64,18 @@ it('maps paths to swappable drives on macOS, Windows and Linux', async () => {
   expect(volumeLabel('/Volumes/Photos SSD')).toBe('Photos SSD');
 });
 
+it('names a Linux drive by the file it was opened from only when it has no device', async () => {
+  const { openedFromFile } =
+    await vi.importActual<typeof import('../src/volumes')>('../src/volumes');
+  // dislocker's decrypted BitLocker volume, opened by ntfs-3g from a file.
+  expect(openedFromFile({ type: 'fuseblk', source: '/mnt/dislocker/dislocker-file' })).toBe(true);
+  // An ordinary NTFS or exFAT drive is FUSE as well, but has a device and so a UUID: its ID
+  // must stay the UUID, or every folder already on such a drive reads as on the wrong drive.
+  expect(openedFromFile({ type: 'fuseblk', source: '/dev/sdb1' })).toBe(false);
+  expect(openedFromFile({ type: 'ext4', source: '/dev/nvme0n1p2' })).toBe(false);
+  expect(openedFromFile({ type: 'fuse.sshfs', source: 'me@host:/data' })).toBe(false);
+});
+
 it('backs up only from the drive the folder was added on, follows it to a new mount point and reads read-only drives', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'harbor-drives-'));
   drives.base = path.join(directory, 'Volumes');

@@ -65,6 +65,8 @@ declare global {
       >;
       /** Forgets the key on this computer; it needs the passphrase again. */
       e2eeLock: () => Promise<{ locked: true }>;
+      /** After the keychain couldn't open this computer's saved key: the next sign-in gives it a new identity. */
+      setUpAsNewComputer: () => Promise<{ ok: true }>;
       /** Signs in, or returns the account's two-step challenge to finish with loginVerify. */
       login: (input: {
         email: string;
@@ -206,6 +208,10 @@ declare global {
         ) => void,
       ) => () => void;
       onSend: (callback: () => void) => () => void;
+      /** The startup tidy of the journals while it runs, step by step; null once it's done. */
+      onTidying: (
+        callback: (progress: import('./journal-tidy').TidyProgress | null) => void,
+      ) => () => void;
       onAuthenticated: (callback: () => void) => () => void;
       onSignedOut: (callback: (reason: string | null) => void) => () => void;
     };

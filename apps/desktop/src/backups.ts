@@ -5,7 +5,12 @@ import { constants, type Stats } from 'node:fs';
 import { ApiClient, ApiError } from '@harbor/api-client';
 import type { BackupEntry, BackupRestore } from '../../../packages/contracts/src/backups';
 import { Journal, type Root, type LocalJob } from './journal';
-import { folderUnreadable, type RestoreProgress, type RestoreSummary } from './sync-state';
+import {
+  folderUnreadable,
+  mountNotAnswering,
+  type RestoreProgress,
+  type RestoreSummary,
+} from './sync-state';
 import {
   GIVE_UP_AFTER,
   gaveUp,
@@ -19,6 +24,10 @@ import {
 /** A backed up file that failed waits this long, doubling with each failure up to the next. */
 const BACKUP_RETRY_FIRST_MS = 60_000;
 const BACKUP_RETRY_MAX_MS = 6 * 3600_000;
+// A file that stops a run with a timeout or server error this many times, over at least this
+// long, with nothing more of it sent meanwhile, is failed and left for later like any other.
+const STUCK_FAILURES = 5;
+const STUCK_FOR_MS = 30 * 60_000;
 
 /** How long the backup folder may take to answer whether it can still be read. */
 export const FOLDER_CHECK_MS = 15_000;
@@ -59,6 +68,7 @@ import {
 import {
   contained,
   internalPath,
+  privatePath,
   metadataSegment,
   safeParents,
   safeSegment,
@@ -99,6 +109,30 @@ export { fileCreatedAt, modifiedAt };
 export function backupReady(mtimeMs: number, observedAt = 0, now = Date.now()) {
   return now - Math.max(mtimeMs, observedAt) >= backupSettings.waitMinutes * 60_000;
 }
+/** A backup's conversion to or from encryption, saved so it goes on where it left off. */
+type ConversionItem = {
+  id: string;
+  parentId: string | null;
+  revision: number;
+  encrypted: boolean;
+  sizeBytes: number;
+};
+type ConversionItems = { files: ConversionItem[]; names: ConversionItem[] };
+type ConversionProgress = {
+  want: string;
+  next: number;
+  nameNext: number;
+  // Places in the lists of the files and names that failed this round.
+  failed: number[];
+  failedNames: number[];
+  rounds: number;
+  retryAt?: number;
+};
+// Conversion progress is saved after this many files.
+const CONVERT_SAVE_EVERY = 25;
+// Conversion stops for a while after this many failures in a row, and for this long.
+const CONVERT_FAILURES_IN_A_ROW = 10;
+const CONVERT_PAUSE_MS = 10 * 60_000;
 type PendingRun = {
   id: string;
   trigger: 'MANUAL' | 'AUTOMATIC';
@@ -183,9 +217,12 @@ export class FolderBackups {
   constructor(
     private api: ApiClient,
     private journal: Journal,
-    // Time-limits looks at a folder on a network share; see SyncEngine.onShare.
-    private onShare: <T>(root: Root, work: () => Promise<T>) => Promise<T> = (_root, work) =>
-      work(),
+    // Time-limits looks at a folder on a network share; see SyncEngine.onShare. `at` is the path
+    // the look is about, for shares mounted inside the folder.
+    private onShare: <T>(root: Root, work: () => Promise<T>, at?: string) => Promise<T> = (
+      _root,
+      work,
+    ) => work(),
     // Subfolders the last scan of a folder could not read; see SyncEngine.scanLocal.
     private unreadable: (rootId: string) => string[] = () => [],
   ) {}
@@ -215,7 +252,8 @@ export class FolderBackups {
   private ignored(root: Root, relative: string) {
     return (
       internalPath(relative) ||
-      root.excluded.some((p) => relative === p || relative.startsWith(p + '/'))
+      root.excluded.some((p) => relative === p || relative.startsWith(p + '/')) ||
+      privatePath(root.localPath, relative)
     );
   }
   /**
@@ -237,12 +275,16 @@ export class FolderBackups {
    */
   private async scan(root: Root, relative = '') {
     const directory = contained(root.localPath, relative);
-    const info = await this.onShare(root, () => lstat(directory));
+    const info = await this.onShare(root, () => lstat(directory), directory);
     if (info.isSymbolicLink() || !info.isDirectory())
       throw new Error('Backup folder is unavailable.');
     let entries;
     try {
-      entries = await this.onShare(root, () => readdir(directory, { withFileTypes: true }));
+      entries = await this.onShare(
+        root,
+        () => readdir(directory, { withFileTypes: true }),
+        directory,
+      );
     } catch (error) {
       // A subfolder harbor0 may not read is skipped; the rest of the folder still backs up.
       const code = (error as NodeJS.ErrnoException).code;
@@ -253,19 +295,25 @@ export class FolderBackups {
     for (const entry of entries) {
       const name = relative ? `${relative}/${entry.name}` : entry.name;
       if (this.ignored(root, name) || entry.isSymbolicLink()) continue;
-      if (entry.isDirectory()) await this.scan(root, name);
+      if (entry.isDirectory())
+        await this.scan(root, name).catch((error: unknown) => {
+          // A network share mounted here that stopped answering is left until it answers.
+          if (!mountNotAnswering(error)) throw error;
+        });
       else if (entry.isFile()) files.push(name);
     }
     for (let start = 0; start < files.length; start += SCAN_BATCH) {
       const batch = files.slice(start, start + SCAN_BATCH);
       const infos = await Promise.all(
         batch.map((name) =>
-          this.onShare(root, () => lstat(contained(root.localPath, name))).catch(
-            (error: NodeJS.ErrnoException) => {
-              if (error.code === 'SHARE_UNAVAILABLE') throw error;
-              return null;
-            },
-          ),
+          this.onShare(
+            root,
+            () => lstat(contained(root.localPath, name)),
+            contained(root.localPath, name),
+          ).catch((error: NodeJS.ErrnoException) => {
+            if (error.code === 'SHARE_UNAVAILABLE') throw error;
+            return null;
+          }),
         ),
       );
       this.journal.transaction(() => {
@@ -307,9 +355,20 @@ export class FolderBackups {
       const filename = contained(root.localPath, job.relativePath);
       let info;
       try {
-        await verifyParents(root.localPath, job.relativePath, checked);
-        info = await lstat(filename);
+        // One time-limited look: a drive that stops answering part way ends this folder's turn
+        // instead of holding the whole pass on this file.
+        info = await this.onShare(
+          root,
+          async () => {
+            await verifyParents(root.localPath, job.relativePath, checked);
+            return lstat(filename);
+          },
+          filename,
+        );
       } catch (error) {
+        // In a network share mounted inside the folder that stopped answering: it stays queued,
+        // for a run once the share answers again.
+        if (mountNotAnswering(error)) continue;
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
         this.journal.drop(job.id);
         continue;
@@ -339,8 +398,10 @@ export class FolderBackups {
         !job.payload.backupEntry &&
         (await hashFile(filename)) === known.hash
       ) {
-        this.journal.putFile({ ...known, sizeBytes: info.size, mtimeMs: info.mtimeMs });
-        this.journal.finish(job.id);
+        this.journal.transaction(() => {
+          this.journal.putFile({ ...known, sizeBytes: info.size, mtimeMs: info.mtimeMs });
+          this.journal.finish(job.id);
+        });
         continue;
       }
       ready.push({ id: job.id, size: info.size });
@@ -515,15 +576,42 @@ export class FolderBackups {
     };
     // A file that could not be saved this run: it waits to be retried, and the run says why.
     const failed = async (job: LocalJob, error: unknown, before?: Stats) => {
+      // In a network share mounted inside the folder that stopped answering: no fault of the
+      // file. It stays queued, untried, for a run once the share answers; the rest go on now.
+      if (mountNotAnswering(error)) {
+        this.journal.saveJob(job);
+        return;
+      }
       // Retain upload state and the run for network retries, including acknowledgement loss.
       // Timed-out requests (including the stall watchdog's abort) may have been applied.
       if (
         error instanceof TypeError ||
         (error as Error).name === 'TimeoutError' ||
         (error as { status?: number }).status! >= 500
-      )
-        throw error;
+      ) {
+        // Usually the connection or the server: the run stops, keeps the file's upload, and goes
+        // on from this file later. Only a file that keeps failing this way with nothing more of
+        // it sent, over a good while, is taken to be the problem itself (a server error only it
+        // causes, say): it is then failed like any other below, so the rest of the run goes on
+        // instead of stopping on it for ever. Being offline is never counted against a file.
+        const sent = job.payload.upload?.parts?.length ?? 0;
+        const stuck = job.payload.stuck as
+          { failures: number; since: number; sent: number } | undefined;
+        if (error instanceof TypeError) throw error;
+        const counted =
+          stuck && sent <= stuck.sent
+            ? { ...stuck, failures: stuck.failures + 1 }
+            : { failures: 1, since: Date.now(), sent };
+        if (counted.failures < STUCK_FAILURES || Date.now() - counted.since < STUCK_FOR_MS) {
+          job.payload.stuck = counted;
+          this.journal.saveJob(job);
+          throw error;
+        }
+        delete job.payload.stuck;
+      }
       if (error instanceof ApiError && error.code === 'BACKUP_DISCONNECTED') throw error;
+      // Its drive or share stopped answering part way: the run stops and goes on later.
+      if ((error as { code?: string }).code === 'SHARE_UNAVAILABLE') throw error;
       // Its folder went away (a drive or share disconnected), which is no fault of the file: the
       // run stops and keeps its upload, and goes on once the folder can be read again.
       if (fileSystemError(error) && !(await folderReadable(root.localPath)))
@@ -548,7 +636,8 @@ export class FolderBackups {
       // Each failure waits twice as long; a path harbor0 never accepts waits a day. After a few
       // tries it waits for the file to change or for Back up now, as retrying can't help.
       if (job.attempts >= GIVE_UP_AFTER.backup) {
-        giveUp(job, await lstat(contained(root.localPath, job.relativePath)).catch(() => null));
+        const filename = contained(root.localPath, job.relativePath);
+        giveUp(job, await this.onShare(root, () => lstat(filename), filename).catch(() => null));
         job.error = gaveUpMessage(job.error, 'backup');
       } else
         job.payload.retryAfter =
@@ -570,6 +659,8 @@ export class FolderBackups {
         });
       } else run.error = `${job.relativePath}: ${job.error}`.slice(0, 2000);
     };
+    // Batches in a row the server took none of; see below.
+    let unreached = 0;
     for (let index = run.next ?? 0; index < runJobs.length; index++) {
       if (stopped()) return;
       if (run.room !== undefined && run.room < fullBelow(run.quota)) {
@@ -595,16 +686,32 @@ export class FolderBackups {
           continue;
         }
         let resume = group.at(-1)!.at + 1;
+        let settled = false;
         for (const { job, before, at } of group) {
           const outcome = outcomes.get(job.id) ?? { notReached: true as const };
-          if ('entry' in outcome) await saved(job, outcome.entry, before);
-          else if ('error' in outcome) await failed(job, outcome.error, before);
-          else if ('alone' in outcome) {
+          if ('entry' in outcome) {
+            await saved(job, outcome.entry, before);
+            settled = true;
+          } else if ('error' in outcome) {
+            await failed(job, outcome.error, before);
+            settled = true;
+          } else if ('alone' in outcome) {
+            settled = true;
             job.payload.alone = true;
             this.journal.saveJob(job);
             resume = Math.min(resume, at);
           } else resume = Math.min(resume, at);
         }
+        // The server took none of the batch (the account busy with another change): trying the
+        // same files again at once would only repeat that, so the pass waits and goes on later.
+        if (!settled) {
+          if (++unreached >= 2)
+            throw new ApiError(
+              'CONCURRENT_UPDATE',
+              'Your account is busy with another change. Backing up continues in a moment.',
+              409,
+            );
+        } else unreached = 0;
         index = resume - 1;
         run.next = resume;
         this.journal.set(key, run);
@@ -615,10 +722,26 @@ export class FolderBackups {
       if (job) {
         let before;
         try {
-          await safeParents(root.localPath, job.relativePath, false);
-          before = await lstat(contained(root.localPath, job.relativePath));
+          const filename = contained(root.localPath, job.relativePath);
+          before = await this.onShare(
+            root,
+            async () => {
+              await safeParents(root.localPath, job.relativePath, false);
+              return lstat(filename);
+            },
+            filename,
+          );
         } catch (error) {
+          if (mountNotAnswering(error)) {
+            // Stays queued for a later run, as in failed.
+            await failed(job, error);
+            run.next = index + 1;
+            this.journal.set(key, run);
+            continue;
+          }
           if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            // Its drive or share stopped answering: no fault of the file; the run goes on later.
+            if ((error as { code?: string }).code === 'SHARE_UNAVAILABLE') throw error;
             // The folder itself gone: the run stops here and goes on once it's back. Only this
             // file unreadable: it waits for a later run, and the rest go on now.
             if (!(await folderReadable(root.localPath))) throw folderUnreadable(root, error);
@@ -708,7 +831,10 @@ export class FolderBackups {
         this.journal.file(root.id, job.relativePath)
       )
         break;
-      const before = await lstat(contained(root.localPath, job.relativePath)).catch(() => null);
+      // Time-limited like every other look; a file that can't be looked at now goes alone, where
+      // its error is handled.
+      const filename = contained(root.localPath, job.relativePath);
+      const before = await this.onShare(root, () => lstat(filename), filename).catch(() => null);
       if (
         !before?.isFile() ||
         before.size > BATCH_UPLOAD_MAX_BYTES ||
@@ -735,10 +861,210 @@ export class FolderBackups {
     const want = this.conversion?.form();
     const doneKey = `backup-converted:${root.id}`;
     if (!want || !root.remoteId || this.journal.get(doneKey) === want) return;
+    const itemsKey = `backup-convert-items:${root.id}`;
+    const progressKey = `backup-convert:${root.id}`;
+    let progress = this.journal.get<ConversionProgress>(progressKey);
+    // Files that failed are tried again after a wait, not on every pass; checked before the
+    // lists, which are long for a large backup, are read at all.
+    if (progress?.want === want && Date.now() < (progress.retryAt ?? 0)) return;
+    let work = this.journal.get<ConversionItems>(itemsKey);
+    // No plan yet, or one for the other direction (encryption was turned back): list afresh.
+    if (!work || progress?.want !== want) {
+      work = await this.listConversion(root, want);
+      progress = { want, next: 0, nameNext: 0, failed: [], failedNames: [], rounds: 0 };
+      this.journal.transaction(() => {
+        this.journal.set(itemsKey, work);
+        this.journal.set(progressKey, progress);
+      });
+    }
+    const finished = () =>
+      this.journal.transaction(() => {
+        this.journal.set(itemsKey, null);
+        this.journal.set(progressKey, null);
+        this.journal.set(doneKey, want);
+      });
+    if (!work.files.length && !work.names.length) return finished();
+    const state = progress!;
+    const items = work;
+    const encrypting = want === 'encrypted';
+    // Progress is small and saved every few files; the lists themselves are saved once.
+    let unsaved = 0;
+    const save = (force = false) => {
+      if (force || ++unsaved >= CONVERT_SAVE_EVERY) {
+        this.journal.set(progressKey, state);
+        unsaved = 0;
+      }
+    };
+    const runId = crypto.randomUUID();
+    await this.api.request(`${url}/runs`, {
+      method: 'POST',
+      body: {
+        id: runId,
+        trigger: 'MANUAL',
+        plannedFileCount: items.files.length - state.next,
+        plannedSizeBytes: items.files
+          .slice(state.next)
+          .reduce((sum, item) => sum + item.sizeBytes, 0),
+      },
+    });
+    const backup = { rootId: root.backupId!, runId };
+    const scratch = await mkdtemp(path.join(os.tmpdir(), 'harbor0-convert-'));
+    let failed = 0;
+    // Failures in a row: past CONVERT_FAILURES_IN_A_ROW something is wrong with more than one
+    // file (offline, the server failing), so the pass stops and the rest wait for the next one.
+    let inARow = 0;
+    // At least one file is converted each pass, so a pass cut short by sync still gets on.
+    let converted = 0;
+    // Set once the progress has been saved or cleared for the last time this pass.
+    let complete = false;
+    const gone = (error: unknown) => error instanceof ApiError && error.status === 404;
+    const giveWay = () => (converted > 0 && stopped()) || inARow >= CONVERT_FAILURES_IN_A_ROW;
+    /** Keeps the journal's record of a saved file current, so it isn't saved again. */
+    const saved = (item: { id: string; revision: number }) => {
+      const known = this.journal.fileByItem(root.id, item.id);
+      if (known) this.journal.putFile({ ...known, revision: item.revision });
+    };
+    try {
+      while (state.next < items.files.length) {
+        if (giveWay()) return;
+        const listed = items.files[state.next];
+        try {
+          // Read again before converting: a pass that stopped just after saving the file the new
+          // way left its listed revision behind. Gone since it was listed: nothing to convert.
+          const item =
+            listed.encrypted !== encrypting
+              ? await this.conversion!.raw.request(`/v1/drive/items/${listed.id}`).then(
+                  ({ item }: { item: DriveItem }) => ({
+                    ...listed,
+                    revision: item.revision,
+                    encrypted: !!item.encrypted,
+                  }),
+                  (error: unknown) => {
+                    if (gone(error)) return null;
+                    throw error;
+                  },
+                )
+              : listed;
+          if (item && item.encrypted !== encrypting) {
+            const copy = path.join(scratch, item.id);
+            await downloadFile(this.api, { driveItemId: item.id }, copy);
+            const upload: UploadState = { operationId: crypto.randomUUID() };
+            const current = await uploadFile(
+              this.api,
+              copy,
+              'file',
+              item.parentId,
+              upload,
+              () => {},
+              { itemId: item.id, revision: item.revision },
+              undefined,
+              undefined,
+              backup,
+            );
+            await rm(copy, { force: true });
+            saved(current);
+          }
+          // Versions stored the other way, including ones an interrupted pass left behind.
+          if (item)
+            await this.api.request(
+              `/v1/e2ee/items/${item.id}/${encrypting ? 'purge-plaintext' : 'purge-encrypted'}`,
+              { method: 'POST' },
+            );
+          inARow = 0;
+          state.next++;
+        } catch {
+          inARow++;
+          if (inARow >= CONVERT_FAILURES_IN_A_ROW) break;
+          failed++;
+          state.failed.push(state.next);
+          state.next++;
+        }
+        converted++;
+        save();
+      }
+      while (state.nameNext < items.names.length && inARow < CONVERT_FAILURES_IN_A_ROW) {
+        if (giveWay()) return;
+        const item = items.names[state.nameNext];
+        try {
+          // Read now through the app's own client: the decrypted name, and the revision as it is
+          // after this conversion re-saved the file.
+          const { item: current } = await this.api.request(`/v1/drive/items/${item.id}`);
+          const { item: renamed } = await this.api.request(
+            `${url}/runs/${runId}/items/${item.id}/name`,
+            {
+              method: 'POST',
+              body: {
+                operationId: crypto.randomUUID(),
+                baseRevision: current.revision,
+                name: current.name,
+              },
+            },
+          );
+          saved(renamed);
+          inARow = 0;
+          state.nameNext++;
+        } catch (error) {
+          // Deleted since it was listed: there is no name left to convert.
+          if (gone(error)) {
+            state.nameNext++;
+            continue;
+          }
+          inARow++;
+          if (inARow >= CONVERT_FAILURES_IN_A_ROW) break;
+          failed++;
+          state.failedNames.push(state.nameNext);
+          state.nameNext++;
+        }
+        converted++;
+        save();
+      }
+      // Stopped by failures in a row: the rest is tried on a later pass, from where it stopped.
+      if (inARow >= CONVERT_FAILURES_IN_A_ROW) {
+        state.retryAt = Date.now() + CONVERT_PAUSE_MS;
+        return;
+      }
+      if (!state.failed.length && !state.failedNames.length) {
+        complete = true;
+        return finished();
+      }
+      // Everything was tried once. What failed is tried again in an hour, then less often.
+      state.rounds++;
+      const retry: ConversionItems = {
+        files: state.failed.map((index) => items.files[index]),
+        names: state.failedNames.map((index) => items.names[index]),
+      };
+      state.next = 0;
+      state.nameNext = 0;
+      state.failed = [];
+      state.failedNames = [];
+      state.retryAt = Date.now() + Math.min(24, 2 ** (state.rounds - 1)) * 3600_000;
+      // Saved together: the places above point into the new, shorter lists.
+      this.journal.transaction(() => {
+        this.journal.set(itemsKey, retry);
+        this.journal.set(progressKey, state);
+      });
+      complete = true;
+    } finally {
+      if (!complete) save(true);
+      await rm(scratch, { recursive: true, force: true });
+      await this.api
+        .request(`${url}/runs/${runId}/complete`, {
+          method: 'POST',
+          body: failed ? { error: `${failed} files couldn’t be converted. Retrying.` } : {},
+        })
+        .catch(() => {});
+    }
+  }
+  /**
+   * What converting this folder's backup takes: every saved file and name stored the other way.
+   * Listing a large backup takes many requests, so it is done once and saved, and a pass that
+   * stops part way goes on where it left off.
+   */
+  private async listConversion(root: Root, want: string): Promise<ConversionItems> {
     const raw = this.conversion!.raw;
     const encrypting = want === 'encrypted';
     const items: DriveItem[] = [];
-    const folders = [root.remoteId];
+    const folders = [root.remoteId!];
     while (folders.length) {
       const folder = folders.pop()!;
       let cursor: string | undefined;
@@ -752,101 +1078,28 @@ export class FolderBackups {
       } while (cursor);
     }
     // Files already stored the wanted way need only their old versions deleted, and the server
-    // lists those that still have some. A pass that gave way to sync starts over here, so asking
-    // about every converted file again would leave it time for little else.
+    // lists those that still have some.
     const left: { plaintextVersions: string[]; encryptedVersions: string[] } =
       await raw.request('/v1/e2ee/leftovers');
     const listed = encrypting ? left.plaintextVersions : left.encryptedVersions;
     // The list stops at 1,000 files; past that every file is checked.
     const leftover = listed.length < 1000 ? new Set(listed) : null;
-    const content = items.filter(
-      (i) => i.type === 'FILE' && (!!i.encrypted !== encrypting || !leftover || leftover.has(i.id)),
-    );
-    const names = items.filter((i) => isEncryptedName(i.name) !== encrypting);
-    if (!content.length && !names.length) return this.journal.set(doneKey, want);
-    const runId = crypto.randomUUID();
-    await this.api.request(`${url}/runs`, {
-      method: 'POST',
-      body: {
-        id: runId,
-        trigger: 'MANUAL',
-        plannedFileCount: content.length,
-        plannedSizeBytes: content.reduce((sum, item) => sum + (item.sizeBytes ?? 0), 0),
-      },
+    const brief = (item: DriveItem): ConversionItem => ({
+      id: item.id,
+      parentId: item.parentId,
+      revision: item.revision,
+      encrypted: !!item.encrypted,
+      sizeBytes: item.sizeBytes ?? 0,
     });
-    const backup = { rootId: root.backupId!, runId };
-    const scratch = await mkdtemp(path.join(os.tmpdir(), 'harbor0-convert-'));
-    let failed = 0;
-    /** Keeps the journal's record of a saved file current, so it isn't saved again. */
-    const saved = (item: DriveItem) => {
-      const known = this.journal.fileByItem(root.id, item.id);
-      if (known) this.journal.putFile({ ...known, revision: item.revision });
+    return {
+      files: items
+        .filter(
+          (i) =>
+            i.type === 'FILE' && (!!i.encrypted !== encrypting || !leftover || leftover.has(i.id)),
+        )
+        .map(brief),
+      names: items.filter((i) => isEncryptedName(i.name) !== encrypting).map(brief),
     };
-    try {
-      for (const item of content) {
-        if (stopped()) return;
-        try {
-          let current = item;
-          if (!!item.encrypted !== encrypting) {
-            const copy = path.join(scratch, item.id);
-            await downloadFile(this.api, { driveItemId: item.id }, copy);
-            const state: UploadState = { operationId: crypto.randomUUID() };
-            current = await uploadFile(
-              this.api,
-              copy,
-              'file',
-              item.parentId,
-              state,
-              () => {},
-              { itemId: item.id, revision: item.revision },
-              undefined,
-              undefined,
-              backup,
-            );
-            await rm(copy, { force: true });
-            saved(current);
-          }
-          // Versions stored the other way, including ones an interrupted pass left behind.
-          await this.api.request(
-            `/v1/e2ee/items/${item.id}/${encrypting ? 'purge-plaintext' : 'purge-encrypted'}`,
-            { method: 'POST' },
-          );
-          const named = names.find((n) => n.id === item.id);
-          if (named) named.revision = current.revision;
-        } catch {
-          failed++;
-        }
-      }
-      for (const item of names) {
-        if (stopped()) return;
-        try {
-          // The decrypted name, read through the app's own client; a plain one goes up as is
-          // and is encrypted on the way.
-          const name = encrypting
-            ? item.name
-            : (await this.api.request(`/v1/drive/items/${item.id}`)).item.name;
-          const { item: renamed } = await this.api.request(
-            `${url}/runs/${runId}/items/${item.id}/name`,
-            {
-              method: 'POST',
-              body: { operationId: crypto.randomUUID(), baseRevision: item.revision, name },
-            },
-          );
-          saved(renamed);
-        } catch {
-          failed++;
-        }
-      }
-    } finally {
-      await rm(scratch, { recursive: true, force: true });
-      await this.api
-        .request(`${url}/runs/${runId}/complete`, {
-          method: 'POST',
-          body: failed ? { error: `${failed} files couldn’t be converted. Retrying.` } : {},
-        })
-        .catch(() => {});
-    }
-    if (!failed) this.journal.set(doneKey, want);
   }
   /** Files whose current content is exactly what the cloud copy holds; everything else is left alone. */
   private async saved(root: Root, relative = '') {

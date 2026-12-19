@@ -50,11 +50,11 @@ it('persists offline confirmations and confirms only matching durable local byte
     const receipts = new SyncReceipts(api, journal);
     receipts.queue(root, item.name, item, hash);
     await receipts.flush();
-    expect(Object.keys(journal.get('syncReceipts')!)).toEqual(['file']);
+    expect(Object.keys(journal.receipts())).toEqual(['file']);
     offline = false;
     await new SyncReceipts(api, journal).flush();
     expect(calls).toHaveLength(1);
-    expect(journal.get('syncReceipts')).toEqual({});
+    expect(journal.receipts()).toEqual({});
     receipts.queue(root, item.name, item, hash);
     await writeFile(path.join(root.localPath, item.name), 'changed');
     await receipts.flush();
@@ -73,10 +73,10 @@ it('does not confirm excluded, paused or unlinked roots', async () =>
     receipts.queue(root, item.name, item, hash);
     journal.root({ ...root, paused: true });
     await receipts.flush();
-    expect(Object.keys(journal.get('syncReceipts')!)).toHaveLength(1);
+    expect(Object.keys(journal.receipts())).toHaveLength(1);
     journal.root({ ...root, excluded: [item.name] });
     await receipts.flush();
-    expect(journal.get('syncReceipts')).toEqual({});
+    expect(journal.receipts()).toEqual({});
     expect(calls).toEqual([]);
   }));
 it('drops a confirmation whose folder was deleted without recreating the folder', async () =>
@@ -92,7 +92,7 @@ it('drops a confirmation whose folder was deleted without recreating the folder'
     // The user deleted Docs before this copy's confirmation was sent.
     receipts.queue(root, 'Docs/Inner/hello.txt', item, hash);
     await receipts.flush();
-    expect(journal.get('syncReceipts')).toEqual({});
+    expect(journal.receipts()).toEqual({});
     expect(calls).toEqual([]);
     await expect(stat(path.join(root.localPath, 'Docs'))).rejects.toMatchObject({
       code: 'ENOENT',
@@ -257,7 +257,7 @@ it('preserves newer receipts queued while an older acknowledgement is in flight'
     receipts.queue(root, item.name, { ...item, revision: 2, currentVersionId: 'next' }, hash);
     release();
     await flushing;
-    expect(journal.get<any>('syncReceipts').file.item.revision).toBe(2);
+    expect(journal.receipts<any>().file.item.revision).toBe(2);
   }));
 
 it('reconciles stale revisions instead of silently abandoning confirmation', async () =>

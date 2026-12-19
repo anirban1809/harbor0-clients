@@ -76,6 +76,7 @@ export async function runWebdavCli(args: string[]) {
     port: command.port,
     readOnly: command.readOnly,
     tempDir: webdavCacheDir(command.port),
+    tempDirIsOwn: true,
     onError: (error) => console.error((error as Error).message),
   });
   const stop = async () => {

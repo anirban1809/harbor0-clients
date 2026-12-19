@@ -5,6 +5,7 @@ const channels = [
   'notificationSettings',
   'openAccountPage',
   'login',
+  'setUpAsNewComputer',
   'loginMethod',
   'loginVerify',
   'request',
@@ -155,6 +156,12 @@ contextBridge.exposeInMainWorld('harbor', {
     const listener = (_: unknown, state: unknown) => callback(state);
     ipcRenderer.on('harbor:webdav', listener);
     return () => ipcRenderer.removeListener('harbor:webdav', listener);
+  },
+  // The startup tidy of harbor0's records on this computer, while it runs; null once it's done.
+  onTidying: (callback: (progress: unknown) => void) => {
+    const listener = (_: unknown, progress: unknown) => callback(progress);
+    ipcRenderer.on('harbor:tidying', listener);
+    return () => ipcRenderer.removeListener('harbor:tidying', listener);
   },
   onAuthenticated: (callback: () => void) => {
     const listener = () => callback();

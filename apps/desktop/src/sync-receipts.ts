@@ -50,7 +50,7 @@ export class SyncReceipts {
     private journal: Journal,
   ) {}
   private pending() {
-    return this.journal.get<Record<string, Receipt>>('syncReceipts') ?? {};
+    return this.journal.receipts<Receipt>();
   }
   pendingRoots() {
     return [...new Set(Object.values(this.pending()).map((receipt) => receipt.rootId))];
@@ -64,8 +64,7 @@ export class SyncReceipts {
       (item.type === 'FILE' && (!item.currentVersionId || !hash))
     )
       return;
-    const pending = this.pending();
-    pending[item.id] = {
+    this.journal.putReceipt(item.id, {
       rootId: root.id,
       remoteId: root.remoteId,
       relative,
@@ -74,16 +73,15 @@ export class SyncReceipts {
       ...(item.encrypted
         ? { storedHash: (item as DriveItem & { contentHash?: string | null }).contentHash ?? null }
         : {}),
-    };
-    this.journal.set('syncReceipts', pending);
+    });
   }
   private remove(id: string, receipt: Receipt, retry = false) {
     // Transfers may queue a newer revision while the network request is outstanding.
-    const current = this.pending();
-    if (JSON.stringify(current[id]) !== JSON.stringify(receipt)) return;
-    delete current[id];
-    if (retry) current[id] = receipt; // A failing item must not starve other confirmations.
-    this.journal.set('syncReceipts', current);
+    const current = this.journal.receipt<Receipt>(id);
+    if (JSON.stringify(current) !== JSON.stringify(receipt)) return;
+    this.journal.removeReceipt(id);
+    // A failing item goes to the back of the list so it doesn't starve other confirmations.
+    if (retry) this.journal.putReceipt(id, receipt);
   }
   private reconcile(root: Root) {
     const current = this.journal.roots().find((r) => r.id === root.id);
@@ -149,10 +147,9 @@ export class SyncReceipts {
     }
     // Copies already waiting in the outbox are confirmed by flush; looking them up again here
     // only sends a second confirmation.
-    const queued = this.pending();
     for (const candidate of batch) {
       if (signal?.aborted) return;
-      if (queued[candidate.itemId]) continue;
+      if (this.journal.receipt(candidate.itemId)) continue;
       const root = this.journal.roots().find((r) => r.id === candidate.rootId);
       if (!root || root.paused || root.mode !== 'sync') continue;
       const known = candidate.isRoot

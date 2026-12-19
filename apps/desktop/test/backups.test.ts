@@ -496,3 +496,36 @@ it('converting a backup deletes old versions only of files the server lists, the
   expect(calls.some((c) => c.url.includes('/purge-') || c.url.endsWith('/runs'))).toBe(false);
   expect(journal.get('backup-converted:local')).toBe('plain');
 });
+it('a conversion stopped part way goes on where it left off without listing the backup again', async () => {
+  children.remote = ['a', 'b', 'c'].map((id) => ({
+    id,
+    type: 'FILE',
+    name: `${id}.txt`,
+    parentId: 'remote',
+    revision: 2,
+    sizeBytes: 5,
+  }));
+  let lists = 0;
+  const raw = new ApiClient(async (url, init) => {
+    calls.push({ url, body: init?.body });
+    if (url === '/v1/e2ee/leftovers')
+      return { plaintextVersions: [], encryptedVersions: ['a', 'b', 'c'] };
+    if (url.endsWith('/children')) {
+      lists++;
+      return { items: children[url.split('/')[4]] ?? [], nextCursor: null };
+    }
+    return {};
+  });
+  backups.conversion = { form: () => 'plain', raw };
+  const purged = () =>
+    calls.filter((c) => c.url.includes('/purge-')).map((c) => c.url.split('/')[4]);
+  // Sync wants its turn at once: one file is still converted before giving way.
+  await backups.process(root, perform, () => true);
+  expect(purged()).toEqual(['a']);
+  expect(journal.get('backup-converted:local')).toBeUndefined();
+  await backups.process(root, perform, () => false);
+  expect(purged()).toEqual(['a', 'b', 'c']);
+  expect(lists).toBe(1);
+  expect(journal.get('backup-converted:local')).toBe('plain');
+  expect(journal.get('backup-convert:local')).toBeNull();
+});

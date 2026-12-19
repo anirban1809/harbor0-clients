@@ -25,6 +25,7 @@ export type DavWorkerMessage =
   | { type: 'stopped' };
 
 const STOP_TIMEOUT_MS = 15_000;
+const START_TIMEOUT_MS = 30_000;
 
 /**
  * The local WebDAV server, run on its own thread (dav-worker.ts) so that nothing the main
@@ -43,6 +44,8 @@ export class DavHost {
       onUploads?: (uploads: DavUploadView[]) => void;
       /** The thread ended without stop() being called. */
       onExit: (reason: string) => void;
+      /** For tests: how long a start may take. */
+      startTimeoutMs?: number;
       /** The bundled worker; dav-worker.cjs beside the main bundle. */
       script?: string;
     },
@@ -57,6 +60,7 @@ export class DavHost {
     const worker = new Worker(this.hooks.script ?? path.join(__dirname, 'dav-worker.cjs'));
     this.worker = worker;
     const post = (message: DavHostMessage) => worker.postMessage(message);
+    let late: ReturnType<typeof setTimeout> | undefined;
     await new Promise<void>((resolve, reject) => {
       worker.on('message', (message: DavWorkerMessage) => {
         switch (message.type) {
@@ -78,6 +82,12 @@ export class DavHost {
         }
       });
       worker.once('error', (error) => reject(error));
+      // A thread that neither starts nor fails (stuck making its folder on a drive that stopped
+      // answering, say) would leave every later change to the server, and signing out, waiting.
+      late = setTimeout(
+        () => reject(new Error('The WebDAV server didn’t start in time.')),
+        this.hooks.startTimeoutMs ?? START_TIMEOUT_MS,
+      );
       worker.once('exit', (code) => {
         if (this.worker !== worker) return;
         this.worker = undefined;
@@ -87,10 +97,12 @@ export class DavHost {
         reject(new Error(`The WebDAV server couldn't start (exit code ${code}).`));
       });
       post({ type: 'start', config, vault: this.hooks.vault() });
-    }).catch(async (error) => {
-      await this.stop();
-      throw error;
-    });
+    })
+      .finally(() => clearTimeout(late))
+      .catch(async (error) => {
+        await this.stop();
+        throw error;
+      });
   }
 
   /** The account's encryption changed, or it was locked or unlocked. */

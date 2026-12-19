@@ -1,8 +1,7 @@
-import { createReadStream, createWriteStream } from 'node:fs';
 import { chmod, open, stat, lstat, rename, rm, utimes } from 'node:fs/promises';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
-import { Readable, Transform } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
+import { Readable } from 'node:stream';
 import { ApiClient, ApiError, describeProblem } from '@harbor/api-client';
 import type { DriveItem, CompletedPart, ClientEventStage } from '@harbor/contracts';
 import {
@@ -30,6 +29,24 @@ export const transferKeys: {
 } = { upload: () => undefined, read: () => undefined };
 const lockedError = () => new ApiError('E2EE_LOCKED', 'Unlock your files to continue.', 423);
 
+/**
+ * Transfers started inside `work` end, with the signal's reason, once `signal` is aborted: their
+ * storage requests are aborted, and nothing further of them is read, sent or written. Used for
+ * the uploads and downloads someone starts by hand, which signing out must not wait hours for.
+ * Sync and backups run outside it and are stopped their own way.
+ */
+export const withCancel = <T>(signal: AbortSignal, work: () => Promise<T>) =>
+  cancelSignal.run(signal, work);
+const cancelSignal = new AsyncLocalStorage<AbortSignal>();
+/** Throws if the transfer this runs in was cancelled (see withCancel). */
+export const throwIfCancelled = () => cancelSignal.getStore()?.throwIfAborted();
+const cancelled = throwIfCancelled;
+/** `limit`, ended early as well by a cancelled transfer. */
+const orCancelled = (limit: AbortSignal) => {
+  const signal = cancelSignal.getStore();
+  return signal ? AbortSignal.any([limit, signal]) : limit;
+};
+
 export async function downloadFolderZip(
   api: ApiClient,
   folder: Pick<DriveItem, 'id' | 'name'>,
@@ -42,7 +59,7 @@ export async function downloadFolderZip(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
-  const archive = await prepareFolderDownload(api, folder.id, onProgress);
+  const archive = await prepareFolderDownload(api, folder.id, onProgress, cancelSignal.getStore());
   await downloadFile(api, { folderDownloadId: archive.id }, destination, (bytes, total) =>
     onProgress?.({
       phase: 'downloading',
@@ -61,7 +78,7 @@ const UPLOAD_BUFFER_BUDGET = 64 * 1024 * 1024;
 // streaming) fails and resumes on the next attempt instead of holding up sync forever.
 // AbortSignal.timeout rejects fractional delays, so round up to whole milliseconds.
 const sizedTimeout = (bytes: number) =>
-  AbortSignal.timeout(Math.max(120_000, Math.ceil((bytes / (32 * 1024)) * 1000)));
+  orCancelled(AbortSignal.timeout(Math.max(120_000, Math.ceil((bytes / (32 * 1024)) * 1000))));
 function idleTimeout(ms = 60_000) {
   const controller = new AbortController();
   const abort = () =>
@@ -72,7 +89,7 @@ function idleTimeout(ms = 60_000) {
     );
   let timer = setTimeout(abort, ms);
   return {
-    signal: controller.signal,
+    signal: orCancelled(controller.signal),
     touch() {
       clearTimeout(timer);
       timer = setTimeout(abort, ms);
@@ -81,10 +98,124 @@ function idleTimeout(ms = 60_000) {
   };
 }
 
-export async function hashFile(filename: string) {
+// A read that gets nothing back for this long is from a drive that stopped answering (a FUSE
+// mount whose driver hung, a disk failing): it fails instead of holding up sync for ever.
+export const READ_STALL_MS = 2 * 60_000;
+/** Waits for one read, failing like an unreadable drive if it takes longer than `limit`. */
+export function readWithin<T>(read: Promise<T>, limit = READ_STALL_MS): Promise<T> {
+  return callWithin(read, limit, 'read');
+}
+/**
+ * Waits for one call that saves a file (a write, a rename, a close), failing the same way if it
+ * takes longer than `limit`: a download into a drive or share that stopped answering fails
+ * instead of holding up sync for ever.
+ */
+export function writeWithin<T>(write: Promise<T>, limit = READ_STALL_MS): Promise<T> {
+  return callWithin(write, limit, 'write');
+}
+async function callWithin<T>(call: Promise<T>, limit: number, kind: 'read' | 'write') {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stalled = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          Object.assign(
+            new Error(
+              kind === 'read'
+                ? 'The drive stopped responding while a file was being read.'
+                : 'The drive stopped responding while a file was being saved.',
+            ),
+            {
+              code: kind === 'read' ? 'READ_STALLED' : 'WRITE_STALLED',
+              // Marks it as a file system error, so callers check whether the folder is still
+              // there.
+              syscall: kind,
+              // The call still waiting on the drive: once it ends, the drive is answering again.
+              pending: call.then(
+                () => {},
+                () => {},
+              ),
+            },
+          ),
+        ),
+      limit,
+    );
+  });
+  try {
+    return await Promise.race([call, stalled]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+// A part is read a piece at a time, so the limit above measures a read that makes no progress,
+// not how long a whole part takes on a slow drive or share.
+const READ_SLICE = 4 * 1024 * 1024;
+/** Whether a read or a save gave up on a drive that stopped answering; see readWithin. */
+export const callStalled = (error: unknown) => {
+  const code = (error as { code?: string } | undefined)?.code;
+  return code === 'READ_STALLED' || code === 'WRITE_STALLED';
+};
+const readStalled = callStalled;
+/**
+ * Opens a file, to read by default, within the limit; one that opens only afterwards is closed
+ * again.
+ */
+async function openWithin(filename: string, limit = READ_STALL_MS, flags = 'r', mode?: number) {
+  const opening = open(filename, flags, mode);
+  try {
+    return await callWithin(opening, limit, flags === 'r' ? 'read' : 'write');
+  } catch (error) {
+    void opening.then((handle) => handle.close()).catch(() => {});
+    throw error;
+  }
+}
+/**
+ * Closes a file after reading or saving it. Not waited for after a call to it stalled: the close
+ * would wait for that call, and the transfer, the pass and anything waiting on them would hang
+ * with it. Otherwise time-limited like the calls before it.
+ */
+async function closeFile(handle: Awaited<ReturnType<typeof open>>, stalled: boolean) {
+  if (stalled) void handle.close().catch(() => {});
+  else await writeWithin(handle.close());
+}
+/** Adds a file's contents to `hash`, each read time-limited; see readWithin. */
+async function hashInto(hash: ReturnType<typeof createHash>, filename: string) {
+  const handle = await openWithin(filename);
+  let stalled = false;
+  try {
+    const buffer = Buffer.alloc(1024 * 1024);
+    for (;;) {
+      const { bytesRead } = await readWithin(handle.read(buffer, 0, buffer.length, null));
+      if (!bytesRead) break;
+      hash.update(buffer.subarray(0, bytesRead));
+    }
+  } catch (error) {
+    stalled = callStalled(error);
+    throw error;
+  } finally {
+    await closeFile(handle, stalled);
+  }
+}
+export async function hashFile(filename: string, stallLimit = READ_STALL_MS) {
   const hash = createHash('sha256');
-  for await (const chunk of createReadStream(filename, { highWaterMark: 1024 * 1024 }))
-    hash.update(chunk);
+  const handle = await openWithin(filename, stallLimit);
+  try {
+    const buffer = Buffer.alloc(1024 * 1024);
+    for (;;) {
+      cancelled();
+      const { bytesRead } = await readWithin(
+        handle.read(buffer, 0, buffer.length, null),
+        stallLimit,
+      );
+      if (!bytesRead) break;
+      hash.update(buffer.subarray(0, bytesRead));
+    }
+  } catch (error) {
+    // Not waited for: a read still stuck on a hung drive would hold the close up too.
+    void handle.close().catch(() => {});
+    throw error;
+  }
+  await handle.close();
   return hash.digest('hex');
 }
 /** Cancels an unfinished upload, freeing its reserved storage; one already gone needs nothing. */
@@ -150,6 +281,8 @@ export async function uploadFile(
       at,
     );
   } catch (error) {
+    // Ended on purpose (see withCancel): nothing went wrong.
+    if (cancelSignal.getStore()?.aborted) throw error;
     api.reportProblem({
       kind: 'UPLOAD_FAILED',
       stage: at.stage,
@@ -174,7 +307,7 @@ async function upload(
   at: { stage: ClientEventStage },
 ): Promise<DriveItem> {
   at.stage = 'hash';
-  const info = await stat(filename);
+  const info = await readWithin(stat(filename));
   const keys = transferKeys.upload();
   // A changed file, or encryption turned on or off since the upload started, starts over.
   if (
@@ -283,9 +416,11 @@ async function upload(
     Math.min(TRANSFER_CONCURRENCY, Math.floor(UPLOAD_BUFFER_BUDGET / state.partSize!)),
   );
   at.stage = 'storage';
-  const handle = await open(filename, 'r');
+  const handle = await openWithin(filename);
+  let stalled = false;
   try {
     for (let start = 0; start < missing.length; start += concurrency) {
+      cancelled();
       const batch = missing.slice(start, start + concurrency);
       const urls = await api.parts(state.uploadId!, batch);
       // Settle every worker before closing the shared file or retrying the job.
@@ -295,11 +430,13 @@ async function upload(
           const buffer = Buffer.alloc(size);
           let offset = 0;
           while (offset < size) {
-            const result = await handle.read(
-              buffer,
-              offset,
-              size - offset,
-              (n - 1) * state.partSize! + offset,
+            const result = await readWithin(
+              handle.read(
+                buffer,
+                offset,
+                Math.min(READ_SLICE, size - offset),
+                (n - 1) * state.partSize! + offset,
+              ),
             );
             if (!result.bytesRead)
               throw new FileChangedError(
@@ -325,10 +462,13 @@ async function upload(
       const failure = results.find((result) => result.status === 'rejected');
       if (failure?.status === 'rejected') throw failure.reason;
     }
+  } catch (error) {
+    stalled = readStalled(error);
+    throw error;
   } finally {
-    await handle.close();
+    await closeFile(handle, stalled);
   }
-  const after = await stat(filename);
+  const after = await readWithin(stat(filename));
   if (after.mtimeMs !== state.mtime || after.size !== state.size)
     throw new FileChangedError(
       'File changed while uploading. The next attempt will restart safely.',
@@ -354,6 +494,7 @@ export async function putPart(
 ) {
   let url = firstUrl;
   for (let attempt = 0; ; attempt++) {
+    cancelled();
     try {
       if (!url || attempt) url = (await api.parts(state.uploadId!, [n])).parts[0].uploadUrl;
       const response = await fetch(url, {
@@ -370,6 +511,7 @@ export async function putPart(
         });
       return etag;
     } catch (error) {
+      cancelled();
       api.reportProblem({
         kind: 'UPLOAD_PART_RETRY',
         // Signing the URL is an API call; the PUT itself goes to storage.
@@ -419,12 +561,15 @@ async function uploadEncrypted(
       1,
       Math.min(TRANSFER_CONCURRENCY, Math.floor(UPLOAD_BUFFER_BUDGET / partSize)),
     );
-    const handle = await open(filename, 'r');
+    const handle = await openWithin(filename);
+    let stalled = false;
     const read = async (begin: number, end: number) => {
       const buffer = Buffer.alloc(end - begin);
       let offset = 0;
       while (offset < buffer.length) {
-        const result = await handle.read(buffer, offset, buffer.length - offset, begin + offset);
+        const result = await readWithin(
+          handle.read(buffer, offset, Math.min(READ_SLICE, buffer.length - offset), begin + offset),
+        );
         if (!result.bytesRead)
           throw new FileChangedError(
             'File changed during upload. Retry to preserve the latest content.',
@@ -438,6 +583,7 @@ async function uploadEncrypted(
     try {
       for (let n = 1; n <= count; n++) {
         if (failure) break;
+        cancelled();
         const start = (n - 1) * partSize;
         const bytes = await cipher.encryptedRange(info.size, start, start + partBytes(n), read);
         hash.update(bytes);
@@ -460,14 +606,17 @@ async function uploadEncrypted(
         void job.finally(() => running.delete(job));
       }
       await Promise.all(running);
+    } catch (error) {
+      stalled = readStalled(error);
+      throw error;
     } finally {
-      await handle.close();
+      await closeFile(handle, stalled);
     }
     if (failure) throw failure;
     state.storedHash = hash.digest('hex');
     persist();
   }
-  const after = await stat(filename);
+  const after = await readWithin(stat(filename));
   if (after.mtimeMs !== state.mtime || after.size !== state.size)
     throw new FileChangedError(
       'File changed while uploading. The next attempt will restart safely.',
@@ -488,13 +637,15 @@ async function uploadEncrypted(
  * the decrypted file. Any damaged or swapped chunk fails the whole file.
  */
 async function decryptFile(source: string, target: string, keys: AccountKeys) {
-  const input = await open(source, 'r');
-  const output = await open(target, 'w', 0o600);
+  const input = await openWithin(source);
+  let output: Awaited<ReturnType<typeof open>> | undefined;
+  let stalled = false;
   const hash = createHash('sha256');
   try {
-    const stored = (await input.stat()).size;
+    output = await openWithin(target, READ_STALL_MS, 'w', 0o600);
+    const stored = (await readWithin(input.stat())).size;
     const header = Buffer.alloc(HEADER_SIZE);
-    await input.read(header, 0, HEADER_SIZE, 0);
+    await readWithin(input.read(header, 0, HEADER_SIZE, 0));
     const cipher = await FileCipher.open(keys, new Uint8Array(header));
     const total = plainSize(stored);
     const chunks = Math.max(1, Math.ceil(total / cipher.chunkSize));
@@ -502,16 +653,19 @@ async function decryptFile(source: string, target: string, keys: AccountKeys) {
     for (let i = 0; i < chunks; i++) {
       const length = Math.min(cipher.chunkSize, total - i * cipher.chunkSize) + 16;
       const sealed = Buffer.alloc(length);
-      const { bytesRead } = await input.read(sealed, 0, length, at);
+      const { bytesRead } = await readWithin(input.read(sealed, 0, length, at));
       if (bytesRead !== length) throw new Error('The downloaded file is incomplete.');
       at += length;
       const plain = await cipher.decryptChunk(i, new Uint8Array(sealed), i === chunks - 1);
-      await output.write(plain);
+      await writeWithin(output.writeFile(plain));
       hash.update(plain);
     }
+  } catch (error) {
+    stalled = callStalled(error);
+    throw error;
   } finally {
-    await input.close();
-    await output.close();
+    await closeFile(input, stalled);
+    if (output) await closeFile(output, stalled);
   }
   return hash.digest('hex');
 }
@@ -534,9 +688,12 @@ export async function downloadFile(
   modifiedAt?: string | null,
 ) {
   const part = destination + '.harbor-part';
+  // Every call to the file system below is time-limited: a download into a drive or share that
+  // stopped answering fails (see writeWithin) rather than holding up sync for ever.
+  const within = writeWithin;
   for (const target of [destination, part]) {
     try {
-      if ((await lstat(target)).isSymbolicLink())
+      if ((await within(lstat(target))).isSymbolicLink())
         throw new Error('Refusing to write through a symbolic link.');
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
@@ -544,8 +701,10 @@ export async function downloadFile(
   }
   let offset = 0;
   try {
-    offset = (await stat(part)).size;
-  } catch {}
+    offset = (await within(stat(part))).size;
+  } catch (error) {
+    if (callStalled(error)) throw error;
+  }
   const signed: Awaited<ReturnType<ApiClient['download']>> & {
     encrypted?: boolean;
     uploadMismatch?: boolean;
@@ -568,32 +727,36 @@ export async function downloadFile(
       try {
         localHash = await decryptFile(part, written, keys);
       } catch (error) {
-        await rm(written, { force: true });
+        // A drive that stopped answering is left alone: removing would hang the same way.
+        if (callStalled(error)) throw error;
+        await within(rm(written, { force: true }));
         // Damaged bytes come down again next time rather than failing for good.
-        await rm(part, { force: true });
+        await within(rm(part, { force: true }));
         throw error;
       }
     }
     // Kept private while it downloads; in place, it has the permissions of the file it replaces,
     // or those of any new file.
-    const replaced = await lstat(destination).catch(() => undefined);
-    await chmod(written, replaced?.isFile() ? replaced.mode & 0o7777 : NEW_FILE_MODE);
+    const replaced = await within(lstat(destination)).catch((error: unknown) => {
+      if (callStalled(error)) throw error;
+      return undefined;
+    });
+    await within(chmod(written, replaced?.isFile() ? replaced.mode & 0o7777 : NEW_FILE_MODE));
     const changed = modifiedAt ? new Date(modifiedAt) : undefined;
-    if (changed && !Number.isNaN(changed.getTime())) await utimes(written, new Date(), changed);
+    if (changed && !Number.isNaN(changed.getTime()))
+      await within(utimes(written, new Date(), changed));
     await beforeReplace?.();
     await replaceWith(written, destination);
-    if (written !== part) await rm(part, { force: true });
+    if (written !== part) await within(rm(part, { force: true }));
     return localHash;
   };
   if (offset > signed.sizeBytes) {
-    await rm(part, { force: true });
+    await within(rm(part, { force: true }));
     offset = 0;
   }
   const hash = createHash('sha256');
-  if (offset) {
-    for await (const chunk of createReadStream(part, { highWaterMark: 1024 * 1024 }))
-      hash.update(chunk);
-  }
+  // What came down before is read again, to go on with its hash.
+  if (offset) await hashInto(hash, part);
   if (offset < signed.sizeBytes || signed.sizeBytes === 0) {
     const parallel = signed.sizeBytes - offset > DOWNLOAD_CHUNK_BYTES * 2;
     const end = Math.min(offset + DOWNLOAD_CHUNK_BYTES, signed.sizeBytes) - 1;
@@ -612,15 +775,17 @@ export async function downloadFile(
         throw new Error('Download interrupted. It will resume automatically.');
       }
       if (parallel && response.status === 206) {
-        const handle = await open(part, offset ? 'a' : 'w', 0o600);
+        const handle = await openWithin(part, READ_STALL_MS, offset ? 'a' : 'w', 0o600);
+        let stalled = false;
         try {
           const first = await readRange(response, offset, end, signed.sizeBytes, idle.touch);
           idle.done();
-          await handle.writeFile(first);
+          await within(handle.writeFile(first));
           hash.update(first);
           offset += first.length;
           onProgress?.(offset, signed.sizeBytes);
           while (offset < signed.sizeBytes) {
+            cancelled();
             const ranges = Array.from(
               {
                 length: Math.min(
@@ -636,6 +801,7 @@ export async function downloadFile(
             const results = await Promise.allSettled(
               ranges.map(async (range) => {
                 for (let attempt = 0; ; attempt++) {
+                  cancelled();
                   try {
                     const chunk = await fetch(signed.downloadUrl, {
                       headers: { Range: `bytes=${range.start}-${range.end}` },
@@ -651,14 +817,17 @@ export async function downloadFile(
             // Commit only a contiguous prefix so interrupted downloads remain resumable.
             for (const result of results) {
               if (result.status === 'rejected') throw result.reason;
-              await handle.writeFile(result.value);
+              await within(handle.writeFile(result.value));
               hash.update(result.value);
               offset += result.value.length;
               onProgress?.(offset, signed.sizeBytes);
             }
           }
+        } catch (error) {
+          stalled = callStalled(error);
+          throw error;
         } finally {
-          await handle.close();
+          await closeFile(handle, stalled);
         }
       } else {
         // Servers that ignore Range can still send the complete file in one stream.
@@ -673,25 +842,31 @@ export async function downloadFile(
         if (offset && response.status !== 206) offset = 0;
         const streamHash = offset ? hash : createHash('sha256');
         let loaded = offset;
-        const meter = new Transform({
-          transform(chunk, _encoding, callback) {
+        // Written a piece at a time, each time-limited; the next piece is taken only once the
+        // last is saved.
+        const handle = await openWithin(part, READ_STALL_MS, offset ? 'a' : 'w', 0o600);
+        let stalled = false;
+        try {
+          for await (const chunk of Readable.fromWeb(
+            response.body as any,
+          ) as AsyncIterable<Buffer>) {
             idle.touch();
+            await within(handle.writeFile(chunk));
             loaded += chunk.length;
             streamHash.update(chunk);
             onProgress?.(loaded, signed.sizeBytes);
-            callback(null, chunk);
-          },
-        });
-        await pipeline(
-          Readable.fromWeb(response.body as any),
-          meter,
-          createWriteStream(part, { flags: offset ? 'a' : 'w', mode: 0o600 }),
-        );
+          }
+        } catch (error) {
+          stalled = callStalled(error);
+          throw error;
+        } finally {
+          await closeFile(handle, stalled);
+        }
         if (
-          (await stat(part)).size !== signed.sizeBytes ||
+          (await within(stat(part))).size !== signed.sizeBytes ||
           streamHash.digest('hex') !== signed.contentHash
         ) {
-          await rm(part, { force: true });
+          await within(rm(part, { force: true }));
           throw new Error('Download integrity check failed. The original local file was kept.');
         }
         return await finish();
@@ -700,8 +875,11 @@ export async function downloadFile(
       idle.done();
     }
   }
-  if ((await stat(part)).size !== signed.sizeBytes || hash.digest('hex') !== signed.contentHash) {
-    await rm(part, { force: true });
+  if (
+    (await within(stat(part))).size !== signed.sizeBytes ||
+    hash.digest('hex') !== signed.contentHash
+  ) {
+    await within(rm(part, { force: true }));
     throw new Error('Download integrity check failed. The original local file was kept.');
   }
   return finish();
@@ -713,14 +891,14 @@ export async function downloadFile(
  */
 async function replaceWith(part: string, destination: string) {
   try {
-    await rename(part, destination);
+    await writeWithin(rename(part, destination));
   } catch (error) {
     if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM')
       throw error;
-    const current = await lstat(destination).catch(() => undefined);
+    const current = await writeWithin(lstat(destination)).catch(() => undefined);
     if (!current?.isFile() || current.mode & 0o200) throw error;
-    await chmod(destination, current.mode | 0o200);
-    await rename(part, destination);
+    await writeWithin(chmod(destination, current.mode | 0o200));
+    await writeWithin(rename(part, destination));
   }
 }
 

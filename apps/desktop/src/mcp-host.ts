@@ -5,6 +5,7 @@ import type { ToolActivity } from './mcp-tools';
 import type { McpHostMessage, McpWorkerConfig, McpWorkerMessage } from './mcp-worker';
 
 const STOP_TIMEOUT_MS = 10_000;
+const START_TIMEOUT_MS = 30_000;
 
 /**
  * The MCP server for AI apps, run on its own thread (mcp-worker.ts) as the WebDAV server is, so
@@ -25,6 +26,8 @@ export class McpHost {
       onChanged: () => void;
       /** The thread ended without stop() being called. */
       onExit: (reason: string) => void;
+      /** For tests: how long a start may take. */
+      startTimeoutMs?: number;
       /** The bundled worker; mcp-worker.cjs beside the main bundle. */
       script?: string;
     },
@@ -39,6 +42,7 @@ export class McpHost {
     const worker = new Worker(this.hooks.script ?? path.join(__dirname, 'mcp-worker.cjs'));
     this.worker = worker;
     const post = (message: McpHostMessage) => worker.postMessage(message);
+    let late: ReturnType<typeof setTimeout> | undefined;
     await new Promise<void>((resolve, reject) => {
       worker.on('message', (message: McpWorkerMessage) => {
         switch (message.type) {
@@ -62,6 +66,12 @@ export class McpHost {
         }
       });
       worker.once('error', (error) => reject(error));
+      // A thread that neither starts nor fails (stuck making its folder on a drive that stopped
+      // answering, say) would leave every later change to the server, and signing out, waiting.
+      late = setTimeout(
+        () => reject(new Error('The MCP server didn’t start in time.')),
+        this.hooks.startTimeoutMs ?? START_TIMEOUT_MS,
+      );
       worker.once('exit', (code) => {
         if (this.worker !== worker) return;
         this.worker = undefined;
@@ -71,10 +81,12 @@ export class McpHost {
         reject(new Error(`The MCP server couldn't start (exit code ${code}).`));
       });
       post({ type: 'start', config, vault: this.hooks.vault() });
-    }).catch(async (error) => {
-      await this.stop();
-      throw error;
-    });
+    })
+      .finally(() => clearTimeout(late))
+      .catch(async (error) => {
+        await this.stop();
+        throw error;
+      });
   }
 
   /** The account's encryption changed, or it was locked or unlocked. */

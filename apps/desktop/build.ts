@@ -10,6 +10,8 @@ const main: BuildOptions = {
     main: 'src/entry.ts',
     'dav-worker': 'src/dav-worker.ts',
     'mcp-worker': 'src/mcp-worker.ts',
+    // Shrinks overgrown journals at start, before the app opens them; see journal-tidy.ts.
+    'journal-tidy-worker': 'src/journal-tidy-worker.ts',
     // AI apps on Windows run this as Node (local-mcp.ts mcpLaunch).
     'mcp-stdio': 'src/mcp-stdio.ts',
   },

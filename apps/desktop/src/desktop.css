@@ -407,6 +407,33 @@
   gap: 8px;
   font-size: 13px;
 }
+/* Shown when the app's status is slow to answer, so a busy start doesn't look frozen. */
+.starting-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+.starting-notice svg {
+  flex: none;
+}
+/* Over the workspace skeleton, before the window has anything else to show. */
+.starting-notice.floating {
+  position: fixed;
+  top: 96px;
+  left: calc(var(--sidebar-width) + (100vw - var(--sidebar-width)) / 2);
+  z-index: 10;
+  width: min(440px, calc(100vw - var(--sidebar-width) - 48px));
+  margin: 0;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  box-shadow: var(--shadow-pop);
+  transform: translateX(-50%);
+}
 /* Sidebar: an update downloaded in the background, one click from installing. */
 .update-ready {
   display: flex;

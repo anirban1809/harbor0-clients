@@ -53,6 +53,39 @@ export function recoveredName(name: string, at: Date) {
   const two = (value: number) => String(value).padStart(2, '0');
   return `${name} (Recovered by harbor0 ${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}.${two(at.getMinutes())}.${two(at.getSeconds())})`;
 }
+// Folders of harbor0's own (its app data, holding the journal): never synced or backed up, even
+// when a chosen folder contains them, as a home folder does. Each write to the journal would
+// otherwise be seen as a change to back up, and that work writes to the journal again.
+let privateFolders: string[] = [];
+// Places where harbor0 makes temporary files and folders of its own, named starting with these
+// (`<temp>/harbor0-`): on Windows the temp folder is inside the home folder.
+let privatePrefixes: string[] = [];
+// Windows and macOS disks don't tell capitals apart, so neither does this: “C:\Users\Al” and
+// “c:\users\al” are the same folder there.
+const caseless = (platform = process.platform) => platform === 'win32' || platform === 'darwin';
+const comparable = (value: string) => (caseless() ? value.toLowerCase() : value);
+export function setPrivateFolders(folders: string[], prefixes: string[] = []) {
+  privateFolders = folders.map((folder) => comparable(path.resolve(folder)));
+  privatePrefixes = prefixes.map((prefix) =>
+    comparable(path.join(path.resolve(path.dirname(prefix)), path.basename(prefix))),
+  );
+}
+const isPrivate = (full: string) =>
+  privateFolders.find((folder) => full === folder || full.startsWith(folder + path.sep)) ??
+  privatePrefixes.find((prefix) => full.startsWith(prefix));
+/** Whether `relative`, inside the folder at `localPath`, is or is inside a private folder. */
+export function privatePath(localPath: string, relative: string) {
+  if (!privateFolders.length && !privatePrefixes.length) return false;
+  return !!isPrivate(comparable(path.resolve(localPath, relative)));
+}
+/** The private folder a chosen folder is inside, if it is inside one. */
+export function insidePrivateFolder(localPath: string) {
+  const full = comparable(path.resolve(localPath));
+  const index = privateFolders.findIndex(
+    (folder) => full === folder || full.startsWith(folder + path.sep),
+  );
+  return index < 0 ? undefined : privateFolders[index];
+}
 export function internalPath(relative: string) {
   return relative
     .split('/')

@@ -109,6 +109,7 @@ import { SharedSyncInvitations } from './sync-sharing';
 import { IncomingDialog } from './incoming-dialog';
 import { UpdatePanel, UpdateReady, useUpdateStatus } from './update-panel';
 import type { IncomingContent } from './incoming';
+import type { TidyProgress } from './journal-tidy';
 import { mergeSyncItems } from './sync-drive';
 import { Button } from '../../web/components/ui/button';
 import { Dialog, DialogActions } from '../../web/components/ui/dialog';
@@ -131,6 +132,7 @@ const UNAVAILABLE: Partial<Record<SyncIssueCode, string>> = {
   DRIVE_MISSING: 'Drive not connected',
   WRONG_DRIVE: 'Wrong drive connected',
   SHARE_UNAVAILABLE: 'Network share unavailable',
+  DRIVE_NOT_RESPONDING: 'Drive not responding',
   FOLDER_UNAVAILABLE: 'Can’t read folder',
   FOLDER_MISSING: 'Folder not found',
   PERMISSION_DENIED: 'Can’t read folder',
@@ -148,6 +150,11 @@ const appearanceRequest: Transport = (path, init) => request(path, init?.method,
 const backupApi = new ApiClient(appearanceRequest);
 // Reloads caused by live updates and new sync activity are at least this far apart.
 const LIVE_REFRESH_MS = 5000;
+// While a backup runs, every saved file brings activity and a live update. The window reloads
+// for them at most this often: a backup's files show up in My Drive's places, not as they go.
+const BACKUP_REFRESH_MS = 30_000;
+// How long the app's status may take before the window says the app is still busy starting.
+const STATUS_SLOW_MS = 8000;
 // The same folders' sizes are asked for at most this often.
 const USAGE_REFRESH_MS = 60_000;
 // Bytes read per request when decrypting a preview; previewRange allows up to 16 MiB.
@@ -313,6 +320,14 @@ function App() {
     credentials: { email: string; password: string };
     challenge: TwoFactorChallenge;
   }>();
+  // Set while the person is asked whether to set this computer up as new.
+  const [newComputer, setNewComputer] = useState(false);
+  const deviceKeyProblem: string | null = status?.deviceKeyProblem ?? null;
+  // The keychain can't open this computer's saved key: the sign-in page explains it, so a
+  // two-step sign-in that hit it goes back there.
+  useEffect(() => {
+    if (deviceKeyProblem) setTwoFactor(undefined);
+  }, [deviceKeyProblem]);
   const [toast, setToast] = useState('');
   useEffect(() => {
     if (!toast) return;
@@ -393,6 +408,22 @@ function App() {
       : trashChanges.items;
   const statusVersion = useRef(0);
   const latestActivity = useRef<string | undefined>(undefined);
+  // The latest activity the open folder's listing should be reloaded for: sync activity, or
+  // backup activity in the backup the open folder is part of. See refreshSoon.
+  const listingActivity = useRef<string | undefined>(undefined);
+  // Read by the status listener, which is set up once per view: this computer's folders, the
+  // open folder's trail, and whether a backup is running now.
+  const localRoots = useRef<any[]>([]);
+  localRoots.current = status?.roots ?? [];
+  const openTrail = useRef<any[]>([]);
+  openTrail.current = trail;
+  const backupRunning = useRef(false);
+  // The app's status hasn't answered for a while: the main process is busy, often checking a lot
+  // of files after an update or restart.
+  const [statusSlow, setStatusSlow] = useState(false);
+  // The startup tidy of harbor0's records on this computer, while it runs.
+  const [tidying, setTidying] = useState<TidyProgress | null>(null);
+  useEffect(() => bridge.onTidying(setTidying), []);
   const [cursor, setCursor] = useState<string>();
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loadedView, setLoadedView] = useState('');
@@ -465,16 +496,20 @@ function App() {
   }, [placesShown, placeRevision, status?.accountId]);
   // Synced folders and backups change elsewhere too (stopped, paused, full): follow pushed
   // changes while their lists are on screen. A running backup pushes changes continuously, so
-  // they're followed at most every few seconds rather than once each.
+  // they're followed at most every few seconds rather than once each, and every 30 seconds
+  // while a backup on this computer is running.
   useEffect(() => {
     if (!placesShown) return;
     let pending: ReturnType<typeof setTimeout> | undefined;
     const stop = onLive((message) => {
       if (message.type !== 'changes' || pending) return;
-      pending = setTimeout(() => {
-        pending = undefined;
-        setPlaceRevision((value) => value + 1);
-      }, LIVE_REFRESH_MS);
+      pending = setTimeout(
+        () => {
+          pending = undefined;
+          setPlaceRevision((value) => value + 1);
+        },
+        backupRunning.current ? BACKUP_REFRESH_MS : LIVE_REFRESH_MS,
+      );
     });
     return () => {
       stop();
@@ -570,6 +605,20 @@ function App() {
     return ancestors;
   }
 
+  /**
+   * The app's status from the main process. When it is slow to answer, the window says the app
+   * is still busy rather than looking frozen; the notice goes as soon as an answer comes.
+   */
+  async function readStatus() {
+    const slow = setTimeout(() => setStatusSlow(true), STATUS_SLOW_MS);
+    try {
+      return await bridge.status();
+    } finally {
+      clearTimeout(slow);
+      setStatusSlow(false);
+    }
+  }
+  /** Reads the app's status, the account and the open section's list. Returns the status. */
   async function load() {
     if (view !== activeView.current) return;
     const id = ++requestId.current;
@@ -577,14 +626,16 @@ function App() {
     let hadCachedPage = false;
     try {
       const version = statusVersion.current;
-      const s = await bridge.status();
-      if (!current()) return;
+      const s = await readStatus();
+      if (!current()) return s;
       setStatus(s);
+      setTidying(s.tidying ?? null);
       if (version === statusVersion.current) {
         setSync(s.sync);
         latestActivity.current = s.sync?.recent?.[0]?.id;
+        backupRunning.current = Object.keys(s.sync?.backupRuns ?? {}).length > 0;
       }
-      if (!s.signedIn) return;
+      if (!s.signedIn) return s;
       {
         // Storage failure should not block browsing files.
         void request('/v1/users/me')
@@ -634,11 +685,12 @@ function App() {
         }
         const page = await request(path);
         pages.set(`shell:${path}`, page);
-        if (!current()) return;
+        if (!current()) return s;
         setItems(page.items);
         setNextCursor(page.nextCursor ?? null);
       }
       if (current()) setLoadError('');
+      return s;
     } catch (error) {
       if (current()) {
         if (loadedView !== view && !hadCachedPage) {
@@ -699,45 +751,52 @@ function App() {
     let loadedAt = Date.now();
     const refresh = () => {
       loadedAt = Date.now();
-      setActivityKey(latestActivity.current ?? '');
-      void load().catch(() => {});
+      // Unchanged unless activity that the open folder could show came in since the last refresh;
+      // a new key makes the open folder drop its cached listing and read it again.
+      setActivityKey(listingActivity.current ?? '');
+      return load();
     };
     // Every saved file brings a live update and an activity entry. Reloading for each one spent
     // as many requests as the uploads themselves and ran into the rate limit, so live reloads
-    // wait for each other: at most one per LIVE_REFRESH_MS, the last one always made.
+    // wait for each other: at most one per `gap`, the last one always made. Sync activity waits
+    // LIVE_REFRESH_MS; while a backup runs, its activity waits BACKUP_REFRESH_MS.
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    let refreshDue = 0;
     // A closed window keeps running hidden. It catches up once when shown rather than reloading
     // for every change while nobody sees it: a copy into the WebDAV drive brings one per file.
     let missed = false;
     let missedLive = false;
-    const refreshSoon = () => {
+    const refreshSoon = (gap: number) => {
       if (document.hidden) {
         missed = true;
         return;
       }
-      if (refreshTimer) return;
-      refreshTimer = setTimeout(
-        () => {
-          refreshTimer = undefined;
-          refresh();
-        },
-        Math.max(250, loadedAt + LIVE_REFRESH_MS - Date.now()),
-      );
+      const due = Math.max(Date.now() + 250, loadedAt + gap);
+      // A refresh already planned for this time or sooner covers this one too.
+      if (refreshTimer && refreshDue <= due) return;
+      clearTimeout(refreshTimer);
+      refreshDue = due;
+      refreshTimer = setTimeout(() => {
+        refreshTimer = undefined;
+        void refresh().catch(() => {});
+      }, due - Date.now());
     };
-    refresh();
-    void bridge
-      .status()
-      .then((status: { live?: boolean }) => setLiveConnected((live = !!status.live)))
+    // The first load also says whether live updates are connected.
+    void refresh()
+      .then((first) => {
+        if (first) setLiveConnected((live = !!first.live));
+      })
       .catch(() => {});
     const timer = setInterval(() => {
       if (live && Date.now() - loadedAt < 60_000) return;
+      if (backupRunning.current && Date.now() - loadedAt < BACKUP_REFRESH_MS) return;
       if (document.hidden) missed = true;
-      else refresh();
+      else void refresh().catch(() => {});
     }, 10000);
     const shown = () => {
       if (document.hidden) return;
       if (missedLive) publishLive({ type: 'changes' });
-      if (missed) refresh();
+      if (missed) void refresh().catch(() => {});
       missed = missedLive = false;
     };
     document.addEventListener('visibilitychange', shown);
@@ -747,11 +806,27 @@ function App() {
       setLiveConnected(live);
       if (event.type === 'changes' && document.hidden) missedLive = true;
       else if (event.type) publishLive({ type: event.type });
-      if (event.type === 'changes') refreshSoon();
+      // The open folder follows live updates by itself; this reloads the status and storage.
+      if (event.type === 'changes')
+        refreshSoon(backupRunning.current ? BACKUP_REFRESH_MS : LIVE_REFRESH_MS);
     });
+    /** Whether the folder a sync or backup activity entry belongs to backs up rather than syncs. */
+    const fromBackup = (entry: any) =>
+      localRoots.current.some((root) => root.id === entry.rootId && root.mode === 'backup');
+    /**
+     * Whether the open folder could show a backup's new file: it is the backup's folder or one
+     * inside it, or the file was saved straight into it.
+     */
+    const backupShown = (entry: any) => {
+      if (entry.item?.parentId === parentId) return true;
+      const root = localRoots.current.find((r) => r.id === entry.rootId);
+      if (!root?.remoteId) return false;
+      return parentId === root.remoteId || openTrail.current.some((t) => t.id === root.remoteId);
+    };
     const off = bridge.onStatus((next) => {
       statusVersion.current++;
       setSync(next);
+      backupRunning.current = Object.keys(next.backupRuns ?? {}).length > 0;
       const activity = next.recent?.[0];
       if (activity && activity.id !== latestActivity.current) {
         const previousActivity = next.recent.findIndex(
@@ -771,7 +846,14 @@ function App() {
             return [...merged.values()];
           });
         }
-        refreshSoon();
+        // Sync users expect their files to appear in the open folder as they go, so sync
+        // activity reloads it within LIVE_REFRESH_MS. A backup saves file after file for a long
+        // time: its activity reloads the status and storage at most every BACKUP_REFRESH_MS, and
+        // the open folder's listing only when it could show the backup's new files.
+        const syncActivity = newActivities.some((entry: any) => !fromBackup(entry));
+        const shownHere = syncActivity || newActivities.some(backupShown);
+        if (shownHere) listingActivity.current = activity.id;
+        refreshSoon(syncActivity ? LIVE_REFRESH_MS : BACKUP_REFRESH_MS);
       }
     });
     const auth = bridge.onAuthenticated(() => {
@@ -802,6 +884,8 @@ function App() {
       setLoadedView('');
       setError('');
       setLoadError('');
+      // Picks up why sign-in stopped, such as a saved key the keychain can't open.
+      void load().catch(() => {});
     });
     return () => {
       requestId.current++;
@@ -828,7 +912,14 @@ function App() {
         </Button>
       </main>
     ) : (
-      <WorkspaceSkeleton />
+      <>
+        <WorkspaceSkeleton />
+        {tidying ? (
+          <TidyingNotice progress={tidying} floating />
+        ) : (
+          statusSlow && <StartingNotice floating />
+        )}
+      </>
     );
   // A session saved in the keychain is being restored; the login page would only flash past.
   if (!status.signedIn && status.restoring)
@@ -837,15 +928,20 @@ function App() {
         <div className="brand">
           <BrandLogo />
         </div>
-        <p role="status">
-          <Loader2 className="spin" size={14} aria-hidden="true" />
-          Signing you in…
-        </p>
+        {tidying ? (
+          <TidyingNotice progress={tidying} />
+        ) : (
+          <p role="status">
+            <Loader2 className="spin" size={14} aria-hidden="true" />
+            Signing you in…
+          </p>
+        )}
       </main>
     );
   if (!status.signedIn)
     return (
       <main className="auth-page desktop-auth">
+        {tidying && <TidyingNotice progress={tidying} floating />}
         <div className="auth-theme">
           <ThemeToggle />
         </div>
@@ -919,7 +1015,19 @@ function App() {
                 </Alert>
               )}
               {status.signedOutReason && !error && <Alert>{status.signedOutReason}</Alert>}
-              {error && <Alert tone="error">{error}</Alert>}
+              {deviceKeyProblem && (
+                <Alert tone="error" role="none">
+                  {deviceKeyProblem}{' '}
+                  {status.replaceDeviceKey ? (
+                    'Sign in to finish setting this computer up as new.'
+                  ) : (
+                    <Button variant="link" onClick={() => setNewComputer(true)}>
+                      Set up as a new computer…
+                    </Button>
+                  )}
+                </Alert>
+              )}
+              {error && error !== deviceKeyProblem && <Alert tone="error">{error}</Alert>}
               <form
                 className="form"
                 onSubmit={(e) => {
@@ -1009,6 +1117,15 @@ function App() {
             </div>
           )}
         </section>
+        {newComputer && (
+          <NewComputerDialog
+            close={() => setNewComputer(false)}
+            confirm={async () => {
+              await act(() => bridge.setUpAsNewComputer());
+              setNewComputer(false);
+            }}
+          />
+        )}
       </main>
     );
   const nav = [
@@ -1494,6 +1611,7 @@ function App() {
               </div>
             )}
             <div className="page-alerts">
+              {loading && statusSlow && <StartingNotice />}
               {(error || (loadError && !blockedNotice)) && (
                 <Alert
                   tone="error"
@@ -2529,6 +2647,48 @@ function DesktopPhotos({
 }
 
 /** In place of a file list the server refused because the account is end-to-end encrypted. */
+/**
+ * Shown when the app's status is slow to answer: the main process is busy, usually checking
+ * folders after an update or restart, and the window would otherwise look frozen.
+ */
+function StartingNotice({ floating = false }: { floating?: boolean }) {
+  return (
+    <p className={`starting-notice${floating ? ' floating' : ''}`} role="status">
+      <Loader2 className="spin" size={14} aria-hidden="true" />
+      harbor0 is still starting up. This can take a few minutes after an update or restart when
+      there is a lot to check.
+    </p>
+  );
+}
+const TIDY_STEPS = {
+  history: 'clearing old activity history',
+  indexes: 'updating its indexes',
+  compacting: 'giving the space it freed back to the disk',
+} as const;
+/**
+ * The startup tidy of harbor0's records on this computer, step by step. It runs before the
+ * account opens, so signing in waits for it.
+ */
+function TidyingNotice({
+  progress,
+  floating = false,
+}: {
+  progress: TidyProgress;
+  floating?: boolean;
+}) {
+  const step = Object.keys(TIDY_STEPS).indexOf(progress.stage) + 1;
+  const which = progress.journals > 1 ? ` (${progress.journal} of ${progress.journals})` : '';
+  return (
+    <p className={`starting-notice${floating ? ' floating' : ''}`} role="status">
+      <Loader2 className="spin" size={14} aria-hidden="true" />
+      <span>
+        Tidying harbor0’s records on this computer{which}, step {step} of 3:{' '}
+        {TIDY_STEPS[progress.stage]}. After an update this can take a few minutes. Your files and
+        backups aren’t affected.
+      </span>
+    </p>
+  );
+}
 function EncryptedAccountNotice({ web, onOpenWeb }: { web: boolean; onOpenWeb: () => void }) {
   return (
     <EmptyState
@@ -2828,5 +2988,43 @@ function EncryptionPanel({
         {manage}
       </div>
     </Card>
+  );
+}
+
+/** Asks before this computer takes a new identity because the keychain can't open its old one. */
+function NewComputerDialog({
+  close,
+  confirm,
+}: {
+  close: () => void;
+  confirm: () => Promise<void>;
+}) {
+  return (
+    <Dialog
+      open
+      onOpenChange={(value) => {
+        if (!value) close();
+      }}
+      title="Set up this computer as new?"
+      description="Do this only if the keychain that held this computer’s identity can’t be restored."
+    >
+      <div className="sync-dialog">
+        <p>
+          harbor0 will give this computer a new identity when you sign in. Your files and backups
+          stay in harbor0 and can still be opened from any device. This computer can no longer add
+          to the backups it made before, so backing up those folders again starts new backups and
+          uploads them again. If your account is end-to-end encrypted, you’ll need your passphrase
+          or recovery key.
+        </p>
+        <DialogActions>
+          <Button variant="outline" onClick={close}>
+            Cancel
+          </Button>
+          <Button variant="danger" onClick={() => void confirm()}>
+            Set up as new
+          </Button>
+        </DialogActions>
+      </div>
+    </Dialog>
   );
 }

@@ -78,7 +78,7 @@ it('connects with a fresh ticket, forwards hints, pings, and stops cleanly', asy
   expect(FakeSocket.all).toHaveLength(1);
 });
 
-it('reconnects with growing delays and resets them after a successful connection', async () => {
+it('reconnects with growing delays and resets them after a connection that stayed open', async () => {
   const updates = live();
   updates.start();
   await vi.advanceTimersByTimeAsync(0);
@@ -92,12 +92,21 @@ it('reconnects with growing delays and resets them after a successful connection
   expect(FakeSocket.all).toHaveLength(2);
   await vi.advanceTimersByTimeAsync(1);
   expect(FakeSocket.all).toHaveLength(3);
+  // Accepted and dropped at once: not a working connection, so the wait keeps growing.
   FakeSocket.all[2].open();
   FakeSocket.all[2].drop();
   expect(states).toEqual([true, false]);
-  await vi.advanceTimersByTimeAsync(1000);
+  await vi.advanceTimersByTimeAsync(3999);
+  expect(FakeSocket.all).toHaveLength(3);
+  await vi.advanceTimersByTimeAsync(1);
   expect(FakeSocket.all).toHaveLength(4);
-  expect(tickets).toBe(4);
+  // Open for a while: the next reconnect starts from the shortest wait again.
+  FakeSocket.all[3].open();
+  await vi.advanceTimersByTimeAsync(30_000);
+  FakeSocket.all[3].drop();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(FakeSocket.all).toHaveLength(5);
+  expect(tickets).toBe(5);
   updates.stop();
 });
 

@@ -4,7 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { ApiClient } from '@harbor/api-client';
-import { downloadFile, uploadFile, type UploadState } from '../src/transfers';
+import { downloadFile, uploadFile, withCancel, type UploadState } from '../src/transfers';
 
 let directory: string;
 const checksum = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
@@ -306,4 +306,94 @@ it('reports each failed storage PUT and the upload that gave up', async () => {
     code: 'STORAGE_REJECTED',
   });
   expect(reports[3]).toMatchObject({ stage: 'storage', sizeBytes: 4, httpStatus: 403 });
+});
+
+it('an upload ended on purpose stops at once, sends nothing more, and reports no problem', async () => {
+  const filename = path.join(directory, 'upload');
+  // 40 parts of 4 bytes, sent four at a time.
+  await writeFile(filename, 'x'.repeat(160));
+  const { api, complete } = uploadApi();
+  const report = vi.spyOn(api, 'reportProblem').mockImplementation(() => {});
+  const ending = new AbortController();
+  let sent = 0;
+  const aborted: boolean[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, options: RequestInit) => {
+      sent++;
+      const n = Number(url.split('/').pop());
+      // The second batch never answers until it is ended.
+      if (n > 4)
+        return new Promise<Response>((_, reject) =>
+          options.signal!.addEventListener('abort', () => {
+            aborted.push(true);
+            reject(options.signal!.reason);
+          }),
+        );
+      return new Response(null, { headers: { etag: `part-${n}` } });
+    }),
+  );
+  const state: UploadState = { operationId: 'op' };
+  const uploading = withCancel(ending.signal, () =>
+    uploadFile(api, filename, 'upload', null, state, () => {}),
+  );
+  const outcome = expect(uploading).rejects.toMatchObject({ name: 'AbortError' });
+  await vi.waitFor(() => expect(sent).toBe(8));
+  ending.abort(new DOMException('Signed out before this finished.', 'AbortError'));
+  await outcome;
+  // The four requests under way were ended, not waited out or tried again, and no more began.
+  expect(aborted).toHaveLength(4);
+  expect(sent).toBe(8);
+  expect(complete).not.toHaveBeenCalled();
+  expect(report).not.toHaveBeenCalled();
+  // What was sent is kept, so choosing the file again goes on from there.
+  expect(state.parts?.map((part) => part.partNumber).sort()).toEqual([1, 2, 3, 4]);
+  // The same upload outside withCancel is untouched by that signal.
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => new Response(null, { headers: { etag: url } })),
+  );
+  await uploadFile(api, filename, 'upload', null, state, () => {});
+  expect(complete).toHaveBeenCalledTimes(1);
+});
+
+it('a download ended on purpose stops and leaves the original file alone', async () => {
+  const destination = path.join(directory, 'download');
+  await writeFile(destination, 'original');
+  const data = Buffer.alloc(40 * 1024 * 1024, 7);
+  const api = new ApiClient(async () => ({
+    downloadUrl: 'https://storage.test/file',
+    sizeBytes: data.length,
+    hash: checksum(data),
+  }));
+  const ending = new AbortController();
+  let requests = 0;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (_url: string, options: RequestInit) => {
+      requests++;
+      const [, begin, end] = /bytes=(\d+)-(\d+)/.exec(
+        (options.headers as Record<string, string>).Range,
+      )!;
+      // The first range arrives; the ranges after it never answer until they are ended.
+      if (requests > 1)
+        return new Promise<Response>((_, reject) =>
+          options.signal!.addEventListener('abort', () => reject(options.signal!.reason)),
+        );
+      return new Response(data.subarray(Number(begin), Number(end) + 1), {
+        status: 206,
+        headers: { 'content-range': `bytes ${begin}-${end}/${data.length}` },
+      });
+    }),
+  );
+  const downloading = withCancel(ending.signal, () =>
+    downloadFile(api, { driveItemId: 'file' }, destination),
+  );
+  const outcome = expect(downloading).rejects.toMatchObject({ name: 'AbortError' });
+  await vi.waitFor(() => expect(requests).toBeGreaterThan(1));
+  const begun = requests;
+  ending.abort(new DOMException('Signed out before this finished.', 'AbortError'));
+  await outcome;
+  expect(requests).toBe(begun);
+  expect(await readFile(destination, 'utf8')).toBe('original');
 });
