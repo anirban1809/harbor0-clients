@@ -1,6 +1,7 @@
 import { app } from 'electron';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
+import { sqliteTempFolder } from './journal-tidy';
 import {
   desktopConfiguration,
   loadDesktopEnvironment,
@@ -30,6 +31,16 @@ export function prepareAppEnvironment() {
   const userDataPath = existsSync(legacyDataPath) ? legacyDataPath : app.getPath('userData');
   app.setName('harbor0');
   app.setPath('userData', userDataPath);
+  // SQLite reads this once, when the first database opens, so it is set before any does.
+  const sqliteTemp = sqliteTempFolder(userDataPath);
+  if (sqliteTemp) {
+    try {
+      mkdirSync(sqliteTemp, { recursive: true, mode: 0o700 });
+      process.env.SQLITE_TMPDIR = sqliteTemp;
+    } catch {
+      // SQLite falls back to the system's temp folder, as before.
+    }
+  }
   // Development launches load public connection settings beside package.json.
   // Packaged applications load public release settings, with shell overrides.
   if (!app.isPackaged) loadDesktopEnvironment(path.resolve(__dirname, '..'), process.env);

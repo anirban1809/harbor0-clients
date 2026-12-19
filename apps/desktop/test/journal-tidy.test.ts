@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
 import path from 'node:path';
 import { CHANGE_HISTORY_MS, Journal } from '../src/journal';
-import { journalFiles, tidyJournalFile } from '../src/journal-tidy';
+import { journalFiles, sqliteTempFolder, tidyJournalFile } from '../src/journal-tidy';
 import { hashFile, readWithin } from '../src/transfers';
 import { insidePrivateFolder, privatePath, setPrivateFolders } from '../src/paths';
 
@@ -375,4 +375,14 @@ it('a read that never answers fails instead of waiting for ever', async () => {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+it('keeps SQLite’s scratch files in the app’s data folder on Mac and Linux', () => {
+  const data = path.join('/home/al/.config', 'harbor0');
+  // Beside the journals, not in /var/tmp, which can be on a full root disk.
+  expect(sqliteTempFolder(data, {}, 'linux')).toBe(path.join(data, 'tmp'));
+  expect(sqliteTempFolder(data, { TMPDIR: '/var/tmp' }, 'darwin')).toBe(path.join(data, 'tmp'));
+  // SQLite on Windows asks Windows for its temp folder, and a folder someone chose is kept.
+  expect(sqliteTempFolder(data, {}, 'win32')).toBeUndefined();
+  expect(sqliteTempFolder(data, { SQLITE_TMPDIR: '/scratch' }, 'linux')).toBeUndefined();
 });

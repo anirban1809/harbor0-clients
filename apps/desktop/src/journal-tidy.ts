@@ -31,6 +31,24 @@ export type TidyResult = {
   error?: string;
 };
 
+/**
+ * The folder SQLite should write its scratch files in, or nothing to leave it be. On Mac and
+ * Linux, SQLite puts the temporary files it needs for big statements and for compacting in
+ * $SQLITE_TMPDIR, else $TMPDIR, else /var/tmp. That is often another disk than the journals' (a
+ * Linux root disk apart from /home), and when that disk is full the tidy fails with "database or
+ * disk is full" even with room beside the journal. A folder in the app's data folder keeps them on
+ * the journals' own disk. Windows SQLite takes its temp folder from Windows and ignores
+ * $SQLITE_TMPDIR, and a $SQLITE_TMPDIR someone set themselves is kept.
+ */
+export function sqliteTempFolder(
+  userData: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  if (platform === 'win32' || env.SQLITE_TMPDIR) return undefined;
+  return path.join(userData, 'tmp');
+}
+
 /** The journals in an app data folder: the original one and one per extra account. */
 export function journalFiles(directory: string): string[] {
   const files = [path.join(directory, 'harbor.sqlite')];
