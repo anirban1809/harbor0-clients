@@ -61,6 +61,14 @@ export const featureFlags = {
       LINK_REVOKED: 'Revoked a public link',
     },
   },
+  'direct-links': {
+    description:
+      'Direct links: a file’s public link can also open the file itself (for Markdown, HTML, embeds). Paid storage only.',
+    usage: {
+      TURNED_ON: 'Turned on a direct link',
+      TURNED_OFF: 'Turned off a direct link',
+    },
+  },
   'client-rooms': {
     description: 'Data rooms: pages for a folder where people download and upload files.',
     usage: {
@@ -82,7 +90,7 @@ export const featureFlags = {
   },
   'migrations-gdrive': {
     description:
-      "Copy everything from Google Drive into My Drive, run by one of the account's computers.",
+      'Copy everything from Google Drive into My Drive, run by one of the account\'s computers.',
     usage: {
       CONNECTED: 'Connected another drive',
       DISCONNECTED: 'Disconnected another drive',
@@ -136,6 +144,13 @@ export const featureFlags = {
   'fullscreen-previews': {
     description:
       'Full-screen previews of images, videos and PDFs on the web, with a file information panel.',
+  },
+  'glacier-ir': {
+    description:
+      'Store the account’s files in S3 Glacier Instant Retrieval instead of R2: scripts/move-to-glacier-ir.ts moves only accounts with the flag on. Files already moved stay there and stay readable if the flag goes off.',
+    usage: {
+      MOVED: 'Moved files to Glacier IR',
+    },
   },
 } as const satisfies Record<string, FlagDefinition>;
 type FlagDefinition = {

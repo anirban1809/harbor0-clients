@@ -1,9 +1,10 @@
 'use client';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { Check, Copy, Globe, KeyRound, Link2, Loader2, Lock } from 'lucide-react';
+import { Check, Copy, FileSymlink, Globe, KeyRound, Link2, Loader2, Lock } from 'lucide-react';
 import type { Transport } from '@harbor/api-client';
 import { PUBLIC_LINK_DEFAULT_EXPIRY_DAYS, type PublicLink } from '@harbor/contracts';
 import type { WrapProgress } from '../lib/e2ee-links';
+import { useFeatureFlag } from '../lib/feature-flags';
 import { usePublicLinkHost, type PublicLinkHost } from '../lib/public-link-host';
 import { fileDate } from '../lib/file-metadata';
 import { fileIcon } from '../lib/file-icon';
@@ -22,9 +23,12 @@ type Allowance = {
   neverExpires: boolean;
   active: number;
   limit: number;
+  /** Paid storage on an account without end-to-end encryption: file links can go direct. */
+  directLinks?: boolean;
 };
 type Item = { id: string; name: string; type: 'FILE' | 'FOLDER'; mimeType?: string | null };
-type Changes = { expiresInDays?: number | null; password?: string | null };
+type Changes = { expiresInDays?: number | null; password?: string | null; direct?: boolean };
+const IMAGE_NAME = /\.(png|jpe?g|gif|webp|avif|bmp|ico)$/i;
 const expiries = [
   { value: '1', label: '1 day' },
   { value: '7', label: '7 days' },
@@ -155,9 +159,8 @@ export function PublicLinkDialog({
             <strong>{item.name}</strong>
             <small>
               {item.type === 'FOLDER'
-                ? 'Anyone with the link can browse this folder and download its files.'
-                : 'Anyone with the link can download this file.'}{' '}
-              No account needed.
+                ? 'Anyone with the link can browse and download.'
+                : 'Anyone with the link can download it.'}
             </small>
           </span>
         </div>
@@ -326,10 +329,7 @@ function CreatePanel({
     <form className="plink-create" onSubmit={submit}>
       <div className="plink-settings">
         <div className="plink-setting">
-          <span className="plink-setting-text">
-            <strong>Expires after</strong>
-            <small>The link stops working then. You can change this later.</small>
-          </span>
+          <strong className="plink-setting-label">Expires after</strong>
           <ExpirySelect
             label="Link expires after"
             value={expiry}
@@ -407,6 +407,7 @@ function LinkPanel({
   const url = useShareableUrl(link, host);
   const [wraps, setWraps] = useState<WrapProgress>();
   const [wrapError, setWrapError] = useState('');
+  const directLinks = useFeatureFlag('direct-links');
 
   /** Copies the link; when the browser refuses, selects it, and says so only if asked to copy. */
   const copyLink = async (target: PublicLink, quiet = false) => {
@@ -442,7 +443,9 @@ function LinkPanel({
 
   async function change(changes: Changes, message: string) {
     setSaved('');
-    if (await onUpdate(changes)) setSaved(message);
+    const ok = await onUpdate(changes);
+    if (ok && message) setSaved(message);
+    return !!ok;
   }
   async function savePassword(event: FormEvent) {
     event.preventDefault();
@@ -453,12 +456,6 @@ function LinkPanel({
 
   return (
     <>
-      {fresh.current && (
-        <p className="plink-created" role="status">
-          <Check aria-hidden="true" />
-          {copied === link.id ? 'Link created and copied' : 'Link created'}
-        </p>
-      )}
       <div className="plink-url">
         <Globe aria-hidden="true" className="plink-url-icon" />
         <input
@@ -479,11 +476,6 @@ function LinkPanel({
           Public
         </Badge>
         <span>{linkEnds(link.expiresAt)}</span>
-        {link.hasPassword && (
-          <span className="plink-status-lock">
-            <Lock aria-hidden="true" /> Password
-          </span>
-        )}
       </div>
       {link.e2ee && (
         <p className="plink-fineprint" role="status">
@@ -492,8 +484,8 @@ function LinkPanel({
             : !wraps?.done
               ? `Encrypting for the link… ${wraps?.scanned ?? 0} ${wraps?.scanned === 1 ? 'item' : 'items'} checked`
               : wraps.waiting
-                ? `End-to-end encrypted. ${wraps.waiting} ${wraps.waiting === 1 ? 'file is' : 'files are'} still uploading and will be shared once they’re in the cloud.`
-                : 'End-to-end encrypted. The key is part of the link, so harbor0 can’t see what it shares.'}
+                ? `${wraps.waiting} ${wraps.waiting === 1 ? 'file is' : 'files are'} still uploading and will be shared once they’re in the cloud.`
+                : 'End-to-end encrypted.'}
         </p>
       )}
       {copyFailed && (
@@ -505,10 +497,7 @@ function LinkPanel({
 
       <div className="plink-settings">
         <div className="plink-setting">
-          <span className="plink-setting-text">
-            <strong>Expiry</strong>
-            <small>{link.expiresAt ? `Until ${fileDate(link.expiresAt).date}` : 'Never'}</small>
-          </span>
+          <strong className="plink-setting-label">Expires</strong>
           <ExpirySelect
             label="Change when the link expires"
             placeholder="Change…"
@@ -525,14 +514,7 @@ function LinkPanel({
         </div>
         <div className="plink-setting plink-setting-stack">
           <div className="plink-setting-row">
-            <span className="plink-setting-text">
-              <strong>Password</strong>
-              <small>
-                {link.hasPassword
-                  ? 'Visitors enter it before they see anything.'
-                  : 'Off. Anyone with the link can open it.'}
-              </small>
-            </span>
+            <strong className="plink-setting-label">Password</strong>
             {!editingPassword && (
               <span className="plink-setting-actions">
                 {link.hasPassword && (
@@ -548,7 +530,8 @@ function LinkPanel({
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={busy}
+                  disabled={busy || !!link.directUrl}
+                  title={link.directUrl ? 'Turn off the direct link to add a password' : undefined}
                   onClick={() => {
                     setSaved('');
                     setEditingPassword(true);
@@ -590,6 +573,16 @@ function LinkPanel({
             </form>
           )}
         </div>
+        {directLinks && link.itemType === 'FILE' && !link.e2ee && (
+          <DirectLinkSetting
+            link={link}
+            allowed={!!allowance.directLinks}
+            busy={busy}
+            copied={copied}
+            copy={copy}
+            onChange={(direct) => change({ direct }, '')}
+          />
+        )}
       </div>
 
       {others.length > 0 && (
@@ -650,5 +643,94 @@ function LinkPanel({
         )}
       </Footer>
     </>
+  );
+}
+
+/**
+ * The direct link of a file's public link: the same link, at an address that opens the file
+ * itself, for Markdown images, HTML and anything else that takes a file URL. Paid storage only;
+ * it can't have a password, as nothing asks the visitor for one.
+ */
+function DirectLinkSetting({
+  link,
+  allowed,
+  busy,
+  copied,
+  copy,
+  onChange,
+}: {
+  link: PublicLink;
+  allowed: boolean;
+  busy: boolean;
+  copied: string | undefined;
+  copy: (id: string, text: string) => Promise<boolean>;
+  onChange: (direct: boolean) => Promise<boolean>;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const url = link.directUrl;
+  const name = link.itemName ?? 'file';
+  const markdown = url && (IMAGE_NAME.test(name) ? `![${name}](${url})` : `[${name}](${url})`);
+  const copyText = async (id: string, text: string) => {
+    if (!(await copy(id, text))) input.current?.select();
+  };
+  // Turning it on copies the address at once, like a new link.
+  const shown = useRef<string | null>(url);
+  useEffect(() => {
+    if (url && !shown.current) void copy(`${link.id}:direct`, url);
+    shown.current = url;
+  }, [url]);
+
+  return (
+    <div className="plink-setting plink-setting-stack">
+      <div className="plink-setting-row">
+        <span className="plink-setting-text">
+          <strong className="plink-setting-label">Direct link</strong>
+          {!url && (
+            <small>
+              {allowed ? 'Opens the file itself, for embeds.' : 'Comes with paid storage.'}
+            </small>
+          )}
+        </span>
+        {allowed && (
+          <Button
+            variant={url ? 'ghost' : 'outline'}
+            size="sm"
+            disabled={busy || (!url && link.hasPassword)}
+            title={!url && link.hasPassword ? 'Remove the password to turn this on' : undefined}
+            onClick={() => void onChange(!url)}
+          >
+            {url ? 'Turn off' : 'Turn on'}
+          </Button>
+        )}
+      </div>
+      {url && (
+        <div className="plink-url">
+          <FileSymlink aria-hidden="true" className="plink-url-icon" />
+          <input
+            ref={input}
+            readOnly
+            aria-label="Direct link"
+            value={shownLink(url)}
+            onFocus={(e) => e.currentTarget.select()}
+          />
+          <Button
+            variant="ghost"
+            size="sm"
+            title="Copy as Markdown"
+            onClick={() => void copyText(`${link.id}:markdown`, markdown!)}
+          >
+            {copied === `${link.id}:markdown` ? 'Copied' : 'Markdown'}
+          </Button>
+          <Button size="sm" onClick={() => void copyText(`${link.id}:direct`, url)}>
+            {copied === `${link.id}:direct` ? (
+              <Check aria-hidden="true" />
+            ) : (
+              <Copy aria-hidden="true" />
+            )}
+            {copied === `${link.id}:direct` ? 'Copied' : 'Copy'}
+          </Button>
+        </div>
+      )}
+    </div>
   );
 }

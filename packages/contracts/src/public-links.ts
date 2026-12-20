@@ -15,6 +15,19 @@ export const publicLinkExpiry = z.union([z.literal(1), z.literal(7), z.literal(3
 export const PUBLIC_LINK_DEFAULT_EXPIRY_DAYS = 7;
 /** Requests a minute to one link, from everyone, and from one visitor across all links. */
 export const PUBLIC_LINK_RATE = { link: 120, visitor: 60 } as const;
+/**
+ * Direct links (flag `direct-links`) open a file itself rather than its page, at
+ * `/f/<token>/<name>` on the link domain. Requests a minute to one direct link, and from one
+ * visitor: higher than pages', as one page of embedded images asks for each of them.
+ */
+export const DIRECT_LINK_RATE = { link: 600, visitor: 300 } as const;
+/**
+ * How long the link domain's CloudFront keeps a direct link's redirect, so embedded files don't
+ * reach the API on every view. Turning the link off takes up to this long to show everywhere.
+ */
+export const DIRECT_LINK_CACHE_SECONDS = 300;
+/** How long the storage address a direct link redirects to works: long enough for a video. */
+export const DIRECT_LINK_URL_SECONDS = 3600;
 /** Wrong passwords a link accepts an hour before it asks the visitor to wait. */
 export const PUBLIC_LINK_PASSWORD_ATTEMPTS = 10;
 
@@ -93,6 +106,11 @@ export const publicLinkSchema = z.object({
   e2ee: z.object({ secretWrap: z.string() }).nullable(),
   /** The link opens as a client room: see `roomContentSchema`. */
   room: z.boolean().default(false),
+  /**
+   * The direct link, when turned on: opens the file itself, for Markdown images, HTML and
+   * anything that takes a file URL. Files of standard links only.
+   */
+  directUrl: z.string().nullable().default(null),
 });
 export type PublicLink = z.infer<typeof publicLinkSchema>;
 
@@ -111,11 +129,15 @@ export const publicLinkInput = z
   })
   .strict();
 
-/** Changes to a link that works: a new end (counted from now) and/or password; null removes it. */
+/**
+ * Changes to a link that works: a new end (counted from now) and/or password; null removes it.
+ * `direct` turns the direct link on or off (paid storage, a file, no password).
+ */
 export const publicLinkUpdate = z
   .object({
     expiresInDays: publicLinkExpiry.nullable().optional(),
     password: z.string().min(4).max(128).nullable().optional(),
+    direct: z.boolean().optional(),
   })
   .strict();
 
@@ -127,6 +149,8 @@ export const publicLinkAllowanceSchema = z.object({
   neverExpires: z.boolean(),
   active: z.number().int(),
   limit: z.number().int(),
+  /** Whether this account's file links can turn on a direct link: paid storage, not encrypted. */
+  directLinks: z.boolean().default(false),
 });
 
 /**
@@ -228,6 +252,18 @@ export function previewContentType(name: string, mimeType: string | null) {
   if (INLINE_TYPE.test(mime)) return mime;
   const extension = name.toLowerCase().split('.').at(-1) ?? '';
   return PREVIEW_TYPES[extension] ?? 'text/plain; charset=utf-8';
+}
+
+/**
+ * The type a direct link opens a file as: images, media and PDF keep theirs and open in place.
+ * Null for anything else, which downloads under its own name instead, so a direct link never
+ * serves a page or script that would run.
+ */
+export function directContentType(name: string, mimeType: string | null) {
+  const mime = mimeType?.split(';')[0].trim().toLowerCase() ?? '';
+  if (INLINE_TYPE.test(mime)) return mime;
+  const extension = name.toLowerCase().split('.').at(-1) ?? '';
+  return PREVIEW_TYPES[extension] ?? null;
 }
 
 export const publicPreviewSchema = z.object({

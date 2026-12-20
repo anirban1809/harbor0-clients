@@ -274,14 +274,22 @@ export function DriveWorkspace({
   const [rooming, setRooming] = useState<Item | null>(null);
   // Items with a public link that works, marked in the list so owners see what's public.
   const [linkedIds, setLinkedIds] = useState<ReadonlySet<string>>(new Set());
+  // Files whose link has its direct link on, for "Copy direct link" in their menu.
+  const directLinks = useFeatureFlag('direct-links');
+  const [directUrls, setDirectUrls] = useState<ReadonlyMap<string, string>>(new Map());
   const [linksRevision, setLinksRevision] = useState(0);
   useEffect(() => {
     if (!publicLinks) return;
     const controller = new AbortController();
     request('/v1/links', { signal: controller.signal })
-      .then(({ items }: { items: { driveItemId: string }[] }) =>
-        setLinkedIds(new Set(items.map((link) => link.driveItemId))),
-      )
+      .then(({ items }: { items: { driveItemId: string; directUrl?: string | null }[] }) => {
+        setLinkedIds(new Set(items.map((link) => link.driveItemId)));
+        setDirectUrls(
+          new Map(
+            items.flatMap((link) => (link.directUrl ? [[link.driveItemId, link.directUrl]] : [])),
+          ),
+        );
+      })
       .catch(() => {}); // Only the marks are missing; the files still work.
     return () => controller.abort();
   }, [request, publicLinks, linksRevision]);
@@ -1149,6 +1157,18 @@ export function DriveWorkspace({
         {publicLinks && !item.access && !item.localOnly && (
           <MenuItem onClick={() => setLinking(item)}>
             {linkedIds.has(item.id) ? 'Manage public link' : 'Get public link'}
+          </MenuItem>
+        )}
+        {publicLinks && directLinks && directUrls.has(item.id) && (
+          <MenuItem
+            onClick={() =>
+              navigator.clipboard.writeText(directUrls.get(item.id)!).then(
+                () => setNotice('Direct link copied.'),
+                () => setLinking(item),
+              )
+            }
+          >
+            Copy direct link
           </MenuItem>
         )}
         {clientRooms && item.type === 'FOLDER' && !item.access && !item.localOnly && (

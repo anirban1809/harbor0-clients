@@ -1117,6 +1117,7 @@
   gap: 2px;
   min-width: 0;
 }
+.plink-setting-label,
 .plink-setting-text strong {
   font-size: var(--text-base);
   font-weight: 500;

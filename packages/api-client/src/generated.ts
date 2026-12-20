@@ -1914,7 +1914,7 @@ export interface paths {
         delete: operations["delete__v1_links__id"];
         options?: never;
         head?: never;
-        /** Change when a public link ends, or its password */
+        /** Change when a public link ends, its password, or whether its direct link is on */
         patch: operations["patch__v1_links__id"];
         trace?: never;
     };
@@ -3094,7 +3094,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Move to another plan or number of blocks: more space now (prorated), less space or monthly billing at renewal */
+        /** Move to another plan or number of blocks: more space now (prorated), less space or a shorter billing period at renewal */
         post: operations["post__v1_billing_change"];
         delete?: never;
         options?: never;
@@ -3215,6 +3215,57 @@ export interface paths {
         put?: never;
         /** Bring the account's lifetime seat up to date with the payment provider, after checkout */
         post: operations["post__v1_billing_lifetime_sync"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/billing/pay-once": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Pay-once storage: the price per TB, how much the plan holds, and what the account has */
+        get: operations["get__v1_billing_pay_once"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/billing/pay-once/checkout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start a payment page for pay-once storage on an annual or 3-year plan */
+        post: operations["post__v1_billing_pay_once_checkout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/billing/pay-once/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Bring the account's pay-once storage up to date with the payment provider, after checkout */
+        post: operations["post__v1_billing_pay_once_sync"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6176,7 +6227,7 @@ export interface operations {
                                 estimatedBytes: number | null;
                             };
                         };
-                        flags: {
+                        flags?: {
                             [key: string]: boolean;
                         };
                     };
@@ -26609,6 +26660,8 @@ export interface operations {
                         neverExpires: boolean;
                         active: number;
                         limit: number;
+                        /** @default false */
+                        directLinks: boolean;
                     };
                 };
             };
@@ -26790,6 +26843,8 @@ export interface operations {
                             } | null;
                             /** @default false */
                             room: boolean;
+                            /** @default null */
+                            directUrl: string | null;
                         }[];
                     };
                 };
@@ -26985,6 +27040,8 @@ export interface operations {
                             } | null;
                             /** @default false */
                             room: boolean;
+                            /** @default null */
+                            directUrl: string | null;
                         };
                     };
                 };
@@ -27317,6 +27374,7 @@ export interface operations {
                 "application/json": {
                     expiresInDays?: (1 | 7 | 30) | null;
                     password?: string | null;
+                    direct?: boolean;
                 };
             };
         };
@@ -27344,6 +27402,8 @@ export interface operations {
                             } | null;
                             /** @default false */
                             room: boolean;
+                            /** @default null */
+                            directUrl: string | null;
                         };
                     };
                 };
@@ -28085,6 +28145,8 @@ export interface operations {
                             } | null;
                             /** @default false */
                             room: boolean;
+                            /** @default null */
+                            directUrl: string | null;
                         };
                     };
                 };
@@ -40573,8 +40635,16 @@ export interface operations {
                             salePriceMinorUnits: number | null;
                             currency: string;
                             /** @enum {string} */
-                            billingPeriod: "MONTH" | "YEAR";
+                            billingPeriod: "MONTH" | "YEAR" | "THREE_YEARS";
+                            maxUnits?: number;
+                            payOnceMaxTerabytes?: number;
                         }[];
+                        payOnce: {
+                            amountPerTerabyte: number;
+                            accountMaxTerabytes: number;
+                            graceDays: number;
+                            available: boolean;
+                        };
                         checkoutAvailable: boolean;
                         sale: {
                             percent: number;
@@ -40750,7 +40820,7 @@ export interface operations {
                         subscription?: {
                             units: number;
                             /** @enum {string} */
-                            interval: "month" | "year";
+                            interval: "month" | "year" | "3year";
                             status: string;
                             cancelAtPeriodEnd: boolean;
                             currentPeriodEnd: string | null;
@@ -40759,6 +40829,13 @@ export interface operations {
                             seat: number;
                             terabytes: number;
                         } | null;
+                        payOnce: {
+                            terabytes: number;
+                            countedTerabytes: number;
+                            maxTerabytes: number | null;
+                            terabytesLeft: number;
+                            graceEndsAt: string | null;
+                        };
                         entitlement: {
                             userId: string;
                             baseFreeBytes: number;
@@ -40927,7 +41004,7 @@ export interface operations {
                     /** @enum {string} */
                     planId: "200gb" | "500gb" | "2tb" | "5tb";
                     /** @enum {string} */
-                    interval: "month" | "year";
+                    interval: "year" | "3year";
                     units?: number;
                 };
             };
@@ -41961,7 +42038,7 @@ export interface operations {
                     /** @enum {string} */
                     planId: "200gb" | "500gb" | "2tb" | "5tb";
                     /** @enum {string} */
-                    interval: "month" | "year";
+                    interval: "year" | "3year";
                     units?: number;
                 };
             };
@@ -42828,6 +42905,8 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        month: string;
+                        open: boolean;
                         seats: number;
                         seatsLeft: number | null;
                         soldOut: boolean;
@@ -43199,6 +43278,524 @@ export interface operations {
                 content: {
                     "application/json": {
                         terabytes: number | null;
+                    };
+                };
+            };
+            /** @description Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    get__v1_billing_pay_once: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        terabytes: number;
+                        countedTerabytes: number;
+                        maxTerabytes: number | null;
+                        terabytesLeft: number;
+                        graceEndsAt: string | null;
+                        amountPerTerabyte: number;
+                        currency: string;
+                        accountMaxTerabytes: number;
+                        graceDays: number;
+                        checkoutAvailable: boolean;
+                    };
+                };
+            };
+            /** @description Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    post__v1_billing_pay_once_checkout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    terabytes: number;
+                };
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        checkoutUrl: string;
+                    };
+                };
+            };
+            /** @description Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    post__v1_billing_pay_once_sync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        terabytes: number;
+                        countedTerabytes: number;
                     };
                 };
             };
