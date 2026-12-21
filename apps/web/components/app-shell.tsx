@@ -114,7 +114,7 @@ import {
 import { MobileTabBar } from './mobile-nav';
 import { PhotosPage } from './photos-page';
 import { SupportPage } from './support-page';
-import { StorageAudit } from './storage-audit';
+import { StorageFoot } from './storage-audit';
 import { Button } from '../components/ui/button';
 import { Dialog, DialogActions } from '../components/ui/dialog';
 import { Alert } from '../components/ui/alert';
@@ -2201,26 +2201,25 @@ function Workspace() {
                       <span>{bytes(usage.reservedBytes)} uploading</span>
                       <span>{bytes(usage.availableBytes)} available</span>
                     </div>
-                    <p className="muted">
-                      Storage includes current files, version history, backups, trash, and content
-                      retained for sent transfers. Permanently deleting unused files frees up space.
-                    </p>
+                    <StorageFoot api={api} />
                   </Card>
                 }
+                foot={<StorageFoot api={api} />}
+                billing={
+                  billingOn ? (
+                    <BillingPlans api={api} />
+                  ) : (
+                    <Card
+                      className="panel storage-wide"
+                      title="Plan features"
+                      description="Backup, sync, file sharing, and transfers are included in the free plan."
+                    >
+                      <Alert role="none">Additional storage purchases are not available yet.</Alert>
+                    </Card>
+                  )
+                }
               />
-              {billingOn ? (
-                <BillingPlans api={api} />
-              ) : (
-                <Card
-                  className="panel storage-wide"
-                  title="Plan features"
-                  description="Backup, sync, file sharing, and transfers are included in the free plan."
-                >
-                  <Alert role="none">Additional storage purchases are not available yet.</Alert>
-                </Card>
-              )}
               <LifetimeCard api={api} />
-              <StorageAudit api={api} />
             </div>
           )}
           {section === 'Notifications' && !searching && (

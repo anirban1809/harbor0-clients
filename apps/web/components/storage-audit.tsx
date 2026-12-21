@@ -5,10 +5,12 @@ import type { ApiClient } from '@harbor/api-client';
 import { downloadStorageAudit } from '../lib/storage-audit';
 import { Alert } from './ui/alert';
 import { Button } from './ui/button';
-import { Card } from './ui/card';
 
-/** Downloads a CSV of every stored file version behind the account's storage total. */
-export function StorageAudit({ api }: { api: ApiClient }) {
+/**
+ * The foot of the storage meter: what counts toward storage, and a link that downloads a CSV of
+ * every stored file version behind the total.
+ */
+export function StorageFoot({ api }: { api: ApiClient }) {
   const [state, setState] = useState<
     | { kind: 'idle' }
     | { kind: 'running' }
@@ -24,24 +26,25 @@ export function StorageAudit({ api }: { api: ApiClient }) {
     }
   };
   return (
-    <Card
-      className="panel storage-audit"
-      title="Storage audit"
-      description="Download a spreadsheet of every file version counted toward your storage — My Drive, backups and synced folders from all your devices, trash, and version history."
-      action={
-        <Button variant="outline" onClick={() => void run()} disabled={state.kind === 'running'}>
+    <>
+      <div className="storage-foot">
+        <span>
+          {state.kind === 'done'
+            ? `Downloaded an audit of ${state.count.toLocaleString()} file ${state.count === 1 ? 'version' : 'versions'}.`
+            : 'Counts your files, version history, backups, trash and sent transfers.'}
+        </span>
+        <Button
+          variant="ghost"
+          size="sm"
+          title="A spreadsheet of every file version counted toward your storage"
+          onClick={() => void run()}
+          disabled={state.kind === 'running'}
+        >
           <FileSpreadsheet aria-hidden="true" />
-          {state.kind === 'running' ? 'Preparing audit…' : 'Download audit (CSV)'}
+          {state.kind === 'running' ? 'Preparing audit…' : 'Download audit'}
         </Button>
-      }
-    >
-      {state.kind === 'done' && (
-        <Alert tone="success">
-          Downloaded an audit of {state.count.toLocaleString()} file{' '}
-          {state.count === 1 ? 'version' : 'versions'}.
-        </Alert>
-      )}
+      </div>
       {state.kind === 'error' && <Alert tone="error">{state.message}</Alert>}
-    </Card>
+    </>
   );
 }

@@ -89,16 +89,25 @@ export function PayOnceCard({ api }: { api: ApiClient }) {
     router.replace(pathname);
     if (offer.data.checkoutAvailable && offer.data.terabytesLeft) setOpen(true);
     else if (offer.data.maxTerabytes === null)
-      setNotice('Pay-once storage goes with an annual or 3-year plan. Choose a plan below first.');
+      setNotice('Pay-once storage goes with an annual or 3-year plan. Choose a plan first.');
   }, [searchParams, offer.data]);
 
   if (!offer.data) return null;
   const canBuy = offer.data.checkoutAvailable && offer.data.terabytesLeft > 0;
+  const noticeAlert = notice && (
+    <Alert tone="success" onDismiss={() => setNotice('')}>
+      {notice}
+    </Alert>
+  );
+  // Without a plan and with none bought, the plan list mentions it; only a notice shows here.
+  if (offer.data.maxTerabytes === null && !offer.data.terabytes) return noticeAlert || null;
+  // Nothing bought yet: the price, and what the plan holds.
+  const fresh = canBuy && !offer.data.terabytes;
   return (
     <Card
       className="panel pay-once-card storage-option"
-      title="Pay-once storage"
-      description={status(offer.data)}
+      title={fresh ? 'Add terabytes' : 'Pay-once storage'}
+      description={fresh ? undefined : status(offer.data)}
       action={
         !canBuy &&
         offer.data.countedTerabytes > 0 && (
@@ -106,10 +115,18 @@ export function PayOnceCard({ api }: { api: ApiClient }) {
         )
       }
     >
-      {notice && (
-        <Alert tone="success" onDismiss={() => setNotice('')}>
-          {notice}
-        </Alert>
+      {noticeAlert}
+      {fresh && (
+        <>
+          <p className="storage-figure">
+            {money(offer.data.amountPerTerabyte, offer.data.currency)}
+            <small>per TB, paid once</small>
+          </p>
+          <p className="muted">
+            Stays on your plan for as long as you keep one. Up to {offer.data.maxTerabytes} TB on
+            your plan.
+          </p>
+        </>
       )}
       {offer.data.maxTerabytes !== null && !offer.data.terabytesLeft && (
         <p className="muted">
@@ -168,7 +185,7 @@ function PayOnceDialog({
     <Dialog
       open
       onOpenChange={(value) => !value && !busy && onClose()}
-      title="Add pay-once storage"
+      title="Add terabytes"
       description={`Add up to ${most} TB${offer.terabytes ? ' more' : ''} to your plan, at ${money(offer.amountPerTerabyte, offer.currency)} for each TB. You pay once, and the storage stays for as long as you have an annual or 3-year plan.`}
     >
       <div className="form">

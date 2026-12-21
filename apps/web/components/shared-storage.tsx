@@ -98,8 +98,10 @@ function useChange() {
 }
 
 /**
- * The Storage page's top: invitations, the meter, and both sharing cards. Without the flag, or
- * before anything loads, it shows `capacity` (the plain meter) alone.
+ * The Storage page: invitations, the meter, the sharing cards and `billing` in between. Without
+ * the flag, or before anything loads, it shows `capacity` (the plain meter) and `billing`.
+ * People who share see their group above the plan; others see the plan first, then an invite
+ * row once the plan can share.
  */
 export function SharedStorageSection({
   api,
@@ -107,6 +109,8 @@ export function SharedStorageSection({
   plan,
   you,
   capacity,
+  foot,
+  billing,
 }: {
   api: ApiClient;
   usage: StorageUsage;
@@ -114,6 +118,10 @@ export function SharedStorageSection({
   /** The signed-in account, for its own row. */
   you: { name: string; email: string };
   capacity: ReactNode;
+  /** The meter's foot: what counts toward storage, and the audit. */
+  foot: ReactNode;
+  /** Plans, or the account's plan and pay-once storage. */
+  billing: ReactNode;
 }) {
   const on = useFeatureFlag('shared-storage');
   const view = useQuery<SharedStorage>({
@@ -121,10 +129,17 @@ export function SharedStorageSection({
     queryFn: () => api.request('/v1/storage/sharing'),
     enabled: on,
   });
-  if (!on || !view.data) return <>{capacity}</>;
+  if (!on || !view.data)
+    return (
+      <>
+        {capacity}
+        {billing}
+      </>
+    );
   const data = view.data;
   const owning = data.members.length > 0;
   const receiving = data.received.length > 0;
+  const group = owning || data.invites.length > 0;
   return (
     <>
       {data.invitations.map((invite) => (
@@ -132,14 +147,19 @@ export function SharedStorageSection({
       ))}
       <SharingAlerts data={data} />
       {owning ? (
-        <OwnerMeter data={data} usage={usage} plan={plan} />
+        <OwnerMeter data={data} usage={usage} plan={plan} foot={foot} />
       ) : receiving ? (
-        <MemberMeter data={data} usage={usage} plan={plan} />
+        <MemberMeter data={data} usage={usage} plan={plan} foot={foot} />
       ) : (
         capacity
       )}
       {receiving && <ReceivedCard api={api} data={data} />}
-      <OwnerCard api={api} data={data} usage={usage} you={you} />
+      {group && <OwnerCard api={api} data={data} usage={usage} you={you} />}
+      {billing}
+      {/* Free accounts read about sharing in the plan list. */}
+      {!group && data.shareableBytes > 0 && (
+        <OwnerCard api={api} data={data} usage={usage} you={you} />
+      )}
     </>
   );
 }
@@ -293,10 +313,12 @@ function OwnerMeter({
   data,
   usage,
   plan,
+  foot,
 }: {
   data: SharedStorage;
   usage: StorageUsage;
   plan: string;
+  foot: ReactNode;
 }) {
   const segments: Segment[] = [{ key: 'you', color: ownColor, bytes: usage.usedBytes }];
   const legend: LegendItem[] = [
@@ -332,6 +354,7 @@ function OwnerMeter({
         </span>
       </p>
       <Meter segments={segments} legend={legend} total={`${shareSize(total)} in all`} />
+      {foot}
     </Card>
   );
 }
@@ -351,10 +374,12 @@ function MemberMeter({
   data,
   usage,
   plan,
+  foot,
 }: {
   data: SharedStorage;
   usage: StorageUsage;
   plan: string;
+  foot: ReactNode;
 }) {
   const own = ownStorage(usage, data.received);
   const ownUsed = Math.max(0, usage.usedBytes - data.received.reduce((n, r) => n + r.usedBytes, 0));
@@ -400,6 +425,7 @@ function MemberMeter({
         <span>of {shareSize(usage.quotaBytes)} used</span>
       </p>
       <Meter segments={segments} legend={legend} total={`${shareSize(usage.quotaBytes)} in all`} />
+      {foot}
     </Card>
   );
 }
@@ -511,14 +537,13 @@ function OwnerCard({
             <Users aria-hidden="true" />
           </span>
           <div>
-            <strong>Share storage with up to {SHARED_STORAGE_MAX_PEOPLE} people</strong>
+            <strong>Share your storage</strong>
             <p>
-              {data.shareableBytes
-                ? 'Give them space from your plan. Nobody can see anyone else’s files.'
-                : 'Available with annual and 3-year plans.'}
+              Give up to {SHARED_STORAGE_MAX_PEOPLE} people room from your plan. Nobody sees anyone
+              else’s files.
             </p>
           </div>
-          {data.shareableBytes > 0 && invite}
+          {invite}
         </div>
         {dialogs}
       </section>

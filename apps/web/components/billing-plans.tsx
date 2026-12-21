@@ -2,10 +2,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Receipt } from 'lucide-react';
+import { Check, Receipt } from 'lucide-react';
 import type { ApiClient } from '@harbor/api-client';
-import { billed, per, type PayOnceSummary } from '../lib/billing';
-import { PayOnceCard } from './pay-once';
+import { SHARED_STORAGE_MAX_PEOPLE } from '@harbor/contracts';
+import { billed, money, per, type PayOnceSummary } from '../lib/billing';
+import { useFeatureFlag } from '../lib/feature-flags';
+import { PayOnceCard, usePayOnce } from './pay-once';
 import { Alert } from './ui/alert';
 import { Button } from './ui/button';
 import { Card } from './ui/card';
@@ -148,86 +150,149 @@ export function BillingPlans({ api }: { api: ApiClient }) {
   const active = current.data?.planId !== 'free' ? current.data : undefined;
   const sub = active?.subscription;
   const sale = plans.data?.checkoutAvailable ? plans.data.sale : undefined;
+  const alerts = (
+    <>
+      {notice && <Alert tone="success">{notice}</Alert>}
+      {error && <Alert tone="error">{error}</Alert>}
+    </>
+  );
+
+  if (active) {
+    // The plan as sold now, for its size and price; older plans show their size alone.
+    const plan = (plans.data?.items ?? []).find(
+      (p) =>
+        p.id === active.planId &&
+        sub?.interval !== 'month' &&
+        p.billingPeriod === PERIODS[sub?.interval ?? 'year'],
+    );
+    return (
+      <div className="storage-pair">
+        <Card className="panel storage-option" title="Your plan">
+          {alerts}
+          <p className="storage-figure">
+            {plan?.name ?? planLabel(active.planId).replace(/ plan$/, '')}
+            {plan && sub && sub.interval !== 'month' && (
+              <small>
+                {usd.format(plan.priceMinorUnits / 100)}{' '}
+                {sub.interval === 'year' ? 'a year' : 'every 3 years'}
+              </small>
+            )}
+          </p>
+          {sub && (
+            <p className="muted">
+              {sub.cancelAtPeriodEnd && sub.currentPeriodEnd
+                ? `Cancelled. Your storage stays until ${day(sub.currentPeriodEnd)}.`
+                : sub.currentPeriodEnd
+                  ? `Renews ${billed(sub.interval)} on ${day(sub.currentPeriodEnd)}.`
+                  : null}
+            </p>
+          )}
+          <div className="storage-option-actions">
+            <Button variant="outline" onClick={() => router.push('/settings?tab=billing')}>
+              <Receipt aria-hidden="true" />
+              Change plan or billing
+            </Button>
+          </div>
+        </Card>
+        <PayOnceCard api={api} />
+      </div>
+    );
+  }
 
   return (
     <>
       <Card
-        className="panel billing-plans storage-option"
-        // Choosing a plan: the list takes more room than the cards beside it.
-        data-choosing={active ? undefined : ''}
-        title={active ? 'Your plan' : 'Get more storage'}
+        className="panel billing-plans"
+        title="Choose a plan"
         description={
-          active && sub
-            ? sub.cancelAtPeriodEnd && sub.currentPeriodEnd
-              ? `Cancelled — your storage stays until ${day(sub.currentPeriodEnd)}.`
-              : sub.currentPeriodEnd
-                ? `Renews ${billed(sub.interval)} on ${day(sub.currentPeriodEnd)}.`
-                : undefined
-            : // The sale had discounts for annual plans only.
-              sale && interval === 'year'
-              ? `Black Friday: ${sale.percent}% off the first year, until ${lastDay(sale.endsAt)}. Every plan gets every feature.`
-              : interval === '3year'
-                ? 'Pay for three years at once and save. Every plan gets every feature, and plans differ only in storage.'
-                : 'Every plan gets every feature. Plans differ only in storage.'
+          // The sale had discounts for annual plans only.
+          sale && interval === 'year'
+            ? `Black Friday: ${sale.percent}% off the first year, until ${lastDay(sale.endsAt)}.`
+            : interval === '3year'
+              ? 'Pay for three years at once and save. Plans differ only in storage.'
+              : 'Plans differ only in storage.'
         }
         action={
-          !active && (
-            <Segmented
-              label="Billing period"
-              value={interval}
-              onValueChange={setPeriod}
-              options={[
-                { value: 'year', label: '1 year' },
-                { value: '3year', label: '3 years' },
-              ]}
-            />
-          )
+          <Segmented
+            label="Billing period"
+            value={interval}
+            onValueChange={setPeriod}
+            options={[
+              { value: 'year', label: '1 year' },
+              { value: '3year', label: '3 years' },
+            ]}
+          />
         }
       >
-        {notice && <Alert tone="success">{notice}</Alert>}
-        {error && <Alert tone="error">{error}</Alert>}
-        {!active && plans.data && !plans.data.checkoutAvailable && (
+        {alerts}
+        {plans.data && !plans.data.checkoutAvailable && (
           <Alert role="none">Paid plans are not available yet.</Alert>
         )}
-        {!active && plans.data?.checkoutAvailable && (
-          <div className="plan-options">
-            {paid.map((plan) => (
-              <div className="plan-option" key={plan.id}>
-                <strong>{plan.name}</strong>
-                <span className="muted">
-                  {plan.salePriceMinorUnits != null && (
-                    <>
-                      <s>{usd.format(plan.priceMinorUnits / 100)}</s>{' '}
-                      <strong className="plan-sale">
-                        {usd.format(plan.salePriceMinorUnits / 100)}
-                      </strong>{' '}
-                    </>
-                  )}
-                  {plan.salePriceMinorUnits == null && usd.format(plan.priceMinorUnits / 100)} /{' '}
-                  {per(interval)}
-                </span>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={!!busy}
-                  onClick={() => void checkout(plan.id, interval)}
-                >
-                  {busy === plan.id ? 'Opening checkout…' : 'Choose'}
-                </Button>
-              </div>
-            ))}
-          </div>
-        )}
-        {active && (
-          <div className="storage-option-actions">
-            <Button variant="outline" onClick={() => router.push('/settings?tab=billing')}>
-              <Receipt aria-hidden="true" />
-              Billing & invoices
-            </Button>
-          </div>
+        {plans.data?.checkoutAvailable && (
+          <>
+            <div className="plan-tiles">
+              {paid.map((plan) => (
+                <div className="plan-tile" key={plan.id}>
+                  <strong>{plan.name}</strong>
+                  <span>
+                    {plan.salePriceMinorUnits != null ? (
+                      <>
+                        <s>{usd.format(plan.priceMinorUnits / 100)}</s>{' '}
+                        <b className="plan-sale">{usd.format(plan.salePriceMinorUnits / 100)}</b>
+                      </>
+                    ) : (
+                      usd.format(plan.priceMinorUnits / 100)
+                    )}{' '}
+                    / {per(interval)}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!!busy}
+                    onClick={() => void checkout(plan.id, interval)}
+                  >
+                    {busy === plan.id ? 'Opening checkout…' : 'Choose'}
+                  </Button>
+                </div>
+              ))}
+            </div>
+            <PlanPerks api={api} />
+          </>
         )}
       </Card>
+      {/* Hidden without pay-once storage; still there for its checkout's return. */}
       <PayOnceCard api={api} />
     </>
+  );
+}
+
+/** What every plan comes with, beside the list: sharing and pay-once storage need a plan. */
+function PlanPerks({ api }: { api: ApiClient }) {
+  const sharing = useFeatureFlag('shared-storage');
+  const payOnce = usePayOnce(api);
+  return (
+    <ul className="plan-perks">
+      <li>
+        <Check aria-hidden="true" />
+        Every feature on every plan
+      </li>
+      {sharing && (
+        <li>
+          <Check aria-hidden="true" />
+          <span>
+            <b>Share</b> with up to {SHARED_STORAGE_MAX_PEOPLE} people
+          </span>
+        </li>
+      )}
+      {payOnce.data?.checkoutAvailable && (
+        <li>
+          <Check aria-hidden="true" />
+          <span>
+            <b>Add terabytes</b> for a one-time{' '}
+            {money(payOnce.data.amountPerTerabyte, payOnce.data.currency)} each
+          </span>
+        </li>
+      )}
+    </ul>
   );
 }

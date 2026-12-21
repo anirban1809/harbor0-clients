@@ -607,27 +607,28 @@
 }
 
 /* Storage ----------------------------------------------------------------- */
+/* One column of cards: the meter, sharing, the plan (or plans to choose from), lifetime storage. */
 .storage-page {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   max-width: 1040px;
 }
-/* Full-width rows: the meter on top, lifetime storage and the audit below the plan. */
-.storage-page > .capacity,
-.storage-page > .lifetime-card,
-.storage-page > .storage-audit,
-.storage-page > .storage-wide {
-  grid-column: 1 / -1;
-}
-/* The plan, or the list to choose one from, takes two columns, with pay-once storage beside it. */
-.storage-page > .billing-plans {
-  grid-column: span 2;
+/* The plan and pay-once storage side by side; either one alone takes the whole row. */
+.storage-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 16px;
 }
 /* The plan and pay-once storage: cards of one height, each with its button at the foot. */
 .storage-option {
   display: flex;
   flex-direction: column;
+}
+.storage-option > .muted {
+  margin-top: 6px;
+  font-size: var(--text-sm);
+  line-height: 1.5;
 }
 /* A card with nothing under its header ends with it. */
 .storage-page .card-header:last-child {
@@ -638,7 +639,39 @@
   flex-wrap: wrap;
   gap: 8px;
   margin-top: auto;
-  padding-top: 4px;
+  padding-top: 18px;
+}
+/* "2 TB $89 a year", "$99 per TB, paid once". */
+.storage-figure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  font-size: var(--text-xl);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.storage-figure small {
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  font-weight: 400;
+  letter-spacing: 0;
+}
+/* Under the meter: what counts, and the audit download. */
+.storage-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  width: 100%;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: var(--text-sm);
+}
+.storage-foot .btn {
+  margin-left: auto;
 }
 .capacity {
   display: grid;
@@ -680,32 +713,63 @@
   color: var(--text);
   font-weight: 500;
 }
-.capacity > p.muted {
-  font-size: var(--text-sm);
-  line-height: 1.6;
-}
 
-.plan-options {
+/* Plans to choose from: one tile per size, then what every plan comes with. */
+.plan-tiles {
   display: grid;
-  gap: 8px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
 }
-.plan-option {
+.plan-tile {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
+  gap: 4px;
+  padding: 16px;
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   font-variant-numeric: tabular-nums;
 }
-.plan-option .muted {
+.plan-tile > strong {
+  font-size: var(--text-xl);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.plan-tile > span {
+  color: var(--text-2);
   font-size: var(--text-sm);
 }
+.plan-tile > .btn {
+  margin-top: 12px;
+  width: 100%;
+}
 /* Sale price beside the struck-through normal one. */
-.plan-option .plan-sale {
+.plan-tile .plan-sale {
   color: var(--text);
   font-weight: 600;
+}
+.plan-perks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 28px;
+  margin: 16px 0 0;
+  padding: 16px 0 0;
+  border-top: 1px solid var(--line);
+  list-style: none;
+  color: var(--text-2);
+  font-size: var(--text-sm);
+}
+.plan-perks li {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.plan-perks svg {
+  width: 16px;
+  height: 16px;
+  color: var(--success);
+}
+.plan-perks b {
+  color: var(--text);
+  font-weight: 500;
 }
 
 /* Settings ---------------------------------------------------------------- */
@@ -1653,12 +1717,9 @@
   padding-block: 56px;
 }
 
-@media (max-width: 1100px) {
-  .storage-page {
-    grid-template-columns: 1fr;
-  }
-  .storage-page > .billing-plans {
-    grid-column: auto;
+@media (max-width: 900px) {
+  .plan-tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 @media (max-width: 760px) {
