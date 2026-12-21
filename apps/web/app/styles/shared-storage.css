@@ -57,6 +57,18 @@
 .share-meter > span[data-kind='free'] {
   background: transparent;
 }
+/* A part's space not used yet, in a light shade of its colour. */
+.share-meter > span[data-kind='room'] {
+  background: color-mix(in oklab, var(--seg) 22%, var(--surface));
+}
+.share-meter > span[data-kind='own-room'] {
+  background: color-mix(in oklab, var(--text-3) 28%, var(--surface));
+}
+/* Which storage a person sharing someone's storage fills first. */
+.share-order {
+  color: var(--text-2);
+  font-size: var(--text-sm);
+}
 .share-legend {
   display: flex;
   flex-wrap: wrap;

@@ -265,7 +265,13 @@ function SharingAlerts({ data }: { data: SharedStorage }) {
   );
 }
 
-type Segment = { key: string; color: string; bytes: number; kind?: 'set-aside' | 'own' | 'free' };
+type Segment = {
+  key: string;
+  color: string;
+  bytes: number;
+  /** set-aside: kept for someone; room: space in a part not used yet; free: the owner's free space. */
+  kind?: 'set-aside' | 'own' | 'own-room' | 'room' | 'free';
+};
 type LegendItem = {
   key: string;
   color: string;
@@ -381,50 +387,57 @@ function MemberMeter({
   plan: string;
   foot: ReactNode;
 }) {
+  // One part of the bar for each place the account's space comes from, its own first, each
+  // as wide as the space it gives, filled as far as it is used. Every legend entry reads
+  // "used of size", since the account's own storage fills before any of the others.
   const own = ownStorage(usage, data.received);
   const ownUsed = Math.max(0, usage.usedBytes - data.received.reduce((n, r) => n + r.usedBytes, 0));
-  const segments: Segment[] = [{ key: 'own', color: '', bytes: ownUsed, kind: 'own' }];
-  const legend: LegendItem[] = [
-    { key: 'own', color: '', label: 'Yours', value: shareSize(own), kind: 'own' },
+  const segments: Segment[] = [
+    { key: 'own', color: '', bytes: ownUsed, kind: 'own' },
+    { key: 'own-room', color: '', bytes: Math.max(0, own - ownUsed), kind: 'own-room' },
   ];
-  let poolFree = 0;
+  const legend: LegendItem[] = [
+    {
+      key: 'own',
+      color: '',
+      label: 'Yours',
+      value: `${shareSize(ownUsed)} of ${shareSize(own)}`,
+      kind: 'own',
+    },
+  ];
   data.received.forEach((r, i) => {
     const color = colorOf(i);
+    const size =
+      r.mode === 'AMOUNT' || r.poolFreeBytes === null
+        ? Math.max(r.amountBytes ?? 0, r.usedBytes)
+        : r.usedBytes + r.poolFreeBytes;
     segments.push({ key: r.ownerId, color, bytes: r.usedBytes });
-    if (r.mode === 'AMOUNT') {
-      const kept = Math.max(0, (r.amountBytes ?? 0) - r.usedBytes);
-      segments.push({ key: `${r.ownerId}-kept`, color, bytes: kept, kind: 'set-aside' });
-    } else poolFree += r.poolFreeBytes ?? 0;
+    segments.push({
+      key: `${r.ownerId}-room`,
+      color,
+      bytes: Math.max(0, size - r.usedBytes),
+      kind: 'room',
+    });
     legend.push({
       key: r.ownerId,
       color,
-      label: `From ${first(r.ownerName)}`,
-      value:
-        r.mode === 'AMOUNT'
-          ? `${shareSize(r.usedBytes)} of ${shareSize(r.amountBytes ?? 0)}`
-          : r.limitBytes
-            ? `${shareSize(r.usedBytes)} of ${shareSize(r.limitBytes)}`
-            : shareSize(r.usedBytes),
+      label: `${r.mode === 'POOL' && !r.graceEndsAt ? 'Pool from' : 'From'} ${first(r.ownerName)}`,
+      value: `${shareSize(r.usedBytes)} of ${shareSize(size)}`,
     });
   });
-  const ownFree = Math.max(0, own - ownUsed);
-  segments.push({ key: 'free', color: '', bytes: ownFree + poolFree, kind: 'free' });
-  if (poolFree)
-    legend.push({
-      key: 'free',
-      color: '',
-      label: 'Free',
-      value: shareSize(ownFree + poolFree),
-      kind: 'free',
-    });
+  const total = segments.reduce((n, s) => n + s.bytes, 0);
+  const free = segments.filter((s) => s.kind?.endsWith('room')).reduce((n, s) => n + s.bytes, 0);
   return (
     <Card className="panel capacity">
       <Badge tone={data.received.some((r) => r.graceEndsAt) ? 'warning' : 'accent'}>{plan}</Badge>
       <p className="storage-amount">
         <strong>{shareSize(usage.usedBytes)}</strong>
-        <span>of {shareSize(usage.quotaBytes)} used</span>
+        <span>
+          of {shareSize(total)} used · {shareSize(free)} free
+        </span>
       </p>
-      <Meter segments={segments} legend={legend} total={`${shareSize(usage.quotaBytes)} in all`} />
+      <Meter segments={segments} legend={legend} total={`${shareSize(total)} in all`} />
+      <p className="share-order">Your own storage fills first, then what’s shared with you.</p>
       {foot}
     </Card>
   );
