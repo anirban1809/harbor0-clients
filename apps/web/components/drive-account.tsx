@@ -94,6 +94,17 @@ function FreeingProgress({ freeing }: { freeing: NonNullable<StorageUsage['freei
   );
 }
 
+/** The soonest day shared storage the account receives runs out, if any is ending. */
+function sharingEnds(storage: StorageUsage) {
+  const ends = (storage.sharedIn ?? [])
+    .map((r) => r.graceEndsAt)
+    .filter((at): at is string => !!at)
+    .sort()[0];
+  return ends
+    ? new Date(ends).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+    : null;
+}
+
 export function StorageIndicator({
   storage,
   onManage,
@@ -139,6 +150,9 @@ export function StorageIndicator({
             </p>
           )}
           {storage.freeing && <FreeingProgress freeing={storage.freeing} />}
+          {sharingEnds(storage) && (
+            <p className="drive-storage-shared">Shared storage ends {sharingEnds(storage)}</p>
+          )}
         </>
       ) : (
         <Button variant="link" onClick={onRetry}>

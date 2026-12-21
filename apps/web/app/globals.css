@@ -10,4 +10,5 @@
 @import './styles/upload-tray.css';
 @import './styles/file-preview.css';
 @import './styles/e2ee.css';
+@import './styles/shared-storage.css';
 @import './styles/mobile.css';

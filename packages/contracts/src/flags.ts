@@ -145,6 +145,18 @@ export const featureFlags = {
     description:
       'Full-screen previews of images, videos and PDFs on the web, with a file information panel.',
   },
+  'shared-storage': {
+    description:
+      'Shared storage on the Storage page: subscription owners share a pool or set amounts with up to 5 people. Groups already made keep working if the flag goes off.',
+    usage: {
+      INVITED: 'Invited someone to share storage',
+      JOINED: 'Accepted an invitation to share storage',
+      CHANGED: 'Changed how someone shares',
+      REMOVED: 'Removed someone from shared storage',
+      LEFT: 'Left someone’s shared storage',
+      ASKED: 'Asked for more shared storage',
+    },
+  },
   'glacier-ir': {
     description:
       'Store the account’s files in S3 Glacier Instant Retrieval instead of R2: scripts/move-to-glacier-ir.ts moves only accounts with the flag on. Files already moved stay there and stay readable if the flag goes off.',

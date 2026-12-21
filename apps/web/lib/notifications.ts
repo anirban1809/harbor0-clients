@@ -51,6 +51,32 @@ export function describeNotification(n: ServerNotification): { title: string; hr
         title: `${actor} couldn’t upload to ${named ?? 'your shared folder'} because your storage is full`,
         href: workspaceRoutes.Storage,
       };
+    case 'SHARED_STORAGE_INVITE':
+      return {
+        title: `${actor} invited you to share their storage`,
+        href: workspaceRoutes.Storage,
+      };
+    case 'SHARED_STORAGE_JOINED':
+      return {
+        title: `${actor} accepted your invitation to share storage`,
+        href: workspaceRoutes.Storage,
+      };
+    case 'SHARED_STORAGE_LEFT':
+      return { title: `${actor} left your shared storage`, href: workspaceRoutes.Storage };
+    case 'SHARED_STORAGE_REMOVED':
+      return { title: `${actor} stopped sharing storage with you`, href: workspaceRoutes.Storage };
+    case 'SHARED_STORAGE_ASKED':
+      return { title: `${actor} asked for more of your storage`, href: workspaceRoutes.Storage };
+    case 'SHARED_STORAGE_GIVEN':
+      return {
+        title: `${actor} gave you the storage you asked for`,
+        href: workspaceRoutes.Storage,
+      };
+    case 'SHARED_STORAGE_DECLINED':
+      return {
+        title: `${actor} declined your request for more storage`,
+        href: workspaceRoutes.Storage,
+      };
     default:
       return {
         title: n.data?.itemName ? `${sentence(n.type)}: ${n.data.itemName}` : sentence(n.type),

@@ -1,0 +1,345 @@
+/* Shared storage on the Storage page ------------------------------------------ */
+/* One colour per person: the owner first, then each person in the order they joined. */
+.share-p1 {
+  --seg: var(--primary);
+}
+.share-p2 {
+  --seg: var(--kind-image);
+}
+.share-p3 {
+  --seg: #c2410c;
+}
+.share-p4 {
+  --seg: #9333ea;
+}
+.share-p5 {
+  --seg: #0284c7;
+}
+.share-p6 {
+  --seg: #db2777;
+}
+.dark .share-p3 {
+  --seg: #fb923c;
+}
+.dark .share-p4 {
+  --seg: #c084fc;
+}
+.dark .share-p5 {
+  --seg: #38bdf8;
+}
+.dark .share-p6 {
+  --seg: #f472b6;
+}
+
+.share-meter {
+  display: flex;
+  width: 100%;
+  height: 10px;
+  gap: 2px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--fill-2);
+}
+.share-meter > span {
+  min-width: 2px;
+  background: var(--seg);
+}
+.share-meter > span[data-kind='set-aside'] {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--seg) 0 4px,
+    color-mix(in oklab, var(--seg) 35%, var(--surface)) 4px 8px
+  );
+}
+.share-meter > span[data-kind='own'] {
+  background: var(--text-3);
+}
+.share-meter > span[data-kind='free'] {
+  background: transparent;
+}
+.share-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  width: 100%;
+  font-size: var(--text-sm);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.share-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.share-legend i {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  background: var(--seg);
+}
+.share-legend i[data-kind='own'] {
+  background: var(--text-3);
+}
+.share-legend i[data-kind='free'] {
+  background: var(--fill-3);
+}
+.share-legend b {
+  color: var(--text);
+  font-weight: 500;
+}
+.share-legend .share-legend-total {
+  margin-left: auto;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.storage-page > .share-card,
+.storage-page > .share-invite,
+.storage-page > .alert {
+  grid-column: 1 / -1;
+}
+.share-people {
+  display: grid;
+}
+.share-person {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1.3fr) minmax(0, 0.8fr) 220px minmax(34px, auto);
+  align-items: center;
+  gap: 14px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.share-person:first-child {
+  border-top: 0;
+  padding-top: 2px;
+}
+.share-person .avatar {
+  width: 36px;
+  height: 36px;
+  font-size: var(--text-sm);
+  background: color-mix(in oklab, var(--seg, var(--text-3)) 16%, var(--surface));
+  color: color-mix(in oklab, var(--seg, var(--text-3)) 85%, var(--on));
+}
+.share-person[data-pending] .avatar {
+  background: var(--fill-2);
+  color: var(--text-3);
+  border: 1px dashed var(--border);
+}
+.share-person .avatar svg {
+  width: 16px;
+  height: 16px;
+}
+.share-person strong {
+  display: block;
+  font-weight: 500;
+  font-size: var(--text-base);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.share-person small {
+  display: block;
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.share-mode,
+.share-use {
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+.share-mode b {
+  display: block;
+  color: var(--text);
+  font-weight: 500;
+  margin-bottom: 2px;
+}
+.share-use b {
+  color: var(--text);
+  font-weight: 500;
+}
+.share-mini {
+  height: 5px;
+  border-radius: 99px;
+  background: var(--fill-2);
+  margin-top: 6px;
+  overflow: hidden;
+}
+.share-mini > span {
+  display: block;
+  height: 100%;
+  background: var(--seg);
+  border-radius: 99px;
+}
+.share-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: end;
+}
+.share-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: var(--text-sm);
+}
+.share-foot svg {
+  width: 16px;
+  height: 16px;
+}
+.share-request {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  font-size: var(--text-sm);
+}
+.share-request > svg {
+  width: 18px;
+  height: 18px;
+  color: var(--accent-text);
+  flex: none;
+}
+.share-request p {
+  flex: 1;
+  color: var(--text);
+  font-weight: 600;
+}
+.share-empty {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: center;
+}
+.share-empty-tile {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: var(--fill-2);
+  color: var(--text-2);
+}
+.share-empty-tile svg {
+  width: 20px;
+  height: 20px;
+}
+.share-empty strong {
+  font-weight: 500;
+}
+.share-empty p {
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  margin-top: 3px;
+}
+.share-invite {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: start;
+  border-color: color-mix(in oklab, var(--primary) 40%, var(--border));
+}
+.share-invite .avatar {
+  width: 44px;
+  height: 44px;
+}
+.share-invite h2 {
+  font-size: var(--text-lg);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.share-invite p {
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  margin-top: 4px;
+  max-width: 620px;
+}
+.share-invite-actions {
+  display: flex;
+  gap: 8px;
+}
+.share-choices {
+  grid-template-columns: 1fr 1fr;
+}
+.share-choices .choice > span {
+  display: grid;
+  gap: 2px;
+  color: var(--text-2);
+  line-height: 1.45;
+}
+.share-choices .choice strong {
+  color: var(--text);
+  font-weight: 500;
+  font-size: var(--text-base);
+}
+.share-amount {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.share-amount .input {
+  width: 140px;
+}
+.share-amount > span {
+  color: var(--text-2);
+  font-size: var(--text-sm);
+}
+.share-privacy {
+  display: flex;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  background: var(--fill-1);
+  font-size: var(--text-sm);
+  color: var(--text-2);
+  line-height: 1.5;
+}
+.share-privacy svg {
+  width: 16px;
+  height: 16px;
+  color: var(--text-2);
+  flex: none;
+  margin-top: 2px;
+}
+.share-form {
+  display: grid;
+  gap: 18px;
+}
+.drive-storage .drive-storage-shared {
+  color: var(--warning);
+  font-size: var(--text-xs);
+}
+
+@media (max-width: 760px) {
+  .share-person {
+    grid-template-columns: 36px minmax(0, 1fr) auto;
+  }
+  .share-person .share-mode,
+  .share-person .share-use {
+    grid-column: 2 / 3;
+  }
+  .share-person .share-actions {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .share-invite,
+  .share-empty {
+    grid-template-columns: 1fr;
+  }
+  .share-choices {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { sharedInSchema } from './shared-storage';
 import { ENCRYPTED_NAME_MAX, isEncryptedName } from './e2ee';
 /** Storage on the free plan for accounts created after the beta. */
 export const FREE_QUOTA = 10_000_000_000;
@@ -300,6 +301,9 @@ export const storageSchema = z.object({
   // Large deleted folders whose size is still coming off `usedBytes`: the bytes freed so far, and
   // what they held at an earlier count (null when never counted). Missing when nothing is.
   freeing: z.object({ bytes: z.number(), estimatedBytes: z.number().nullable() }).optional(),
+  // Storage received from other accounts (shared-storage), one entry per owner. Already part of
+  // `quotaBytes` and `availableBytes`.
+  sharedIn: z.array(sharedInSchema).optional(),
 });
 // One stored file version, the unit storage is charged in. `countedBytes` is what the version
 // adds to `usedBytes` (0 for legacy content held only on synced devices).
@@ -530,6 +534,7 @@ export * from './migrations';
 export * from './account-deletion';
 export * from './support';
 export * from './safety';
+export * from './shared-storage';
 /** What a personal access token may do: everything in My Drive, or only list and download. */
 export const accessTokenScope = z.enum(['FULL', 'READ']);
 export type AccessTokenScope = z.infer<typeof accessTokenScope>;

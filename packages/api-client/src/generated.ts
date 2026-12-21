@@ -1865,6 +1865,160 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/storage/sharing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The storage you share and the storage others share with you */
+        get: operations["get__v1_storage_sharing"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/storage/sharing/invites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Invite someone by email or username to share your storage */
+        post: operations["post__v1_storage_sharing_invites"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/storage/sharing/invites/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Cancel an invitation you sent */
+        delete: operations["delete__v1_storage_sharing_invites__id"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/storage/sharing/invitations/{id}/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Accept an invitation to share someone’s storage */
+        post: operations["post__v1_storage_sharing_invitations__id_accept"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/storage/sharing/invitations/{id}/decline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Decline an invitation to share someone’s storage */
+        post: operations["post__v1_storage_sharing_invitations__id_decline"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/storage/sharing/members/{userId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Stop sharing your storage with someone; they keep what they use for 30 days */
+        delete: operations["delete__v1_storage_sharing_members__userId"];
+        options?: never;
+        head?: never;
+        /** Switch someone between the pool and a set amount, or change their limit or amount */
+        patch: operations["patch__v1_storage_sharing_members__userId"];
+        trace?: never;
+    };
+    "/v1/storage/sharing/members/{userId}/request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Give someone the extra storage they asked for, or decline */
+        post: operations["post__v1_storage_sharing_members__userId_request"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/storage/sharing/groups/{ownerId}/leave": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Leave someone’s shared storage; you keep what you use for 30 days */
+        post: operations["post__v1_storage_sharing_groups__ownerId_leave"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/storage/sharing/groups/{ownerId}/ask": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ask the owner for a larger set amount or pool limit */
+        post: operations["post__v1_storage_sharing_groups__ownerId_ask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/links/allowance": {
         parameters: {
             query?: never;
@@ -6226,6 +6380,21 @@ export interface operations {
                                 bytes: number;
                                 estimatedBytes: number | null;
                             };
+                            sharedIn?: {
+                                ownerId: string;
+                                ownerName: string;
+                                /** @enum {string} */
+                                mode: "POOL" | "AMOUNT";
+                                amountBytes: number | null;
+                                limitBytes: number | null;
+                                poolFreeBytes: number | null;
+                                usedBytes: number;
+                                graceEndsAt: string | null;
+                                request: {
+                                    bytes: number;
+                                    at: string;
+                                } | null;
+                            }[];
                         };
                         flags?: {
                             [key: string]: boolean;
@@ -6665,6 +6834,21 @@ export interface operations {
                                 bytes: number;
                                 estimatedBytes: number | null;
                             };
+                            sharedIn?: {
+                                ownerId: string;
+                                ownerName: string;
+                                /** @enum {string} */
+                                mode: "POOL" | "AMOUNT";
+                                amountBytes: number | null;
+                                limitBytes: number | null;
+                                poolFreeBytes: number | null;
+                                usedBytes: number;
+                                graceEndsAt: string | null;
+                                request: {
+                                    bytes: number;
+                                    at: string;
+                                } | null;
+                            }[];
                         };
                         nextCursor: string | null;
                     };
@@ -16613,6 +16797,21 @@ export interface operations {
                                 bytes: number;
                                 estimatedBytes: number | null;
                             };
+                            sharedIn?: {
+                                ownerId: string;
+                                ownerName: string;
+                                /** @enum {string} */
+                                mode: "POOL" | "AMOUNT";
+                                amountBytes: number | null;
+                                limitBytes: number | null;
+                                poolFreeBytes: number | null;
+                                usedBytes: number;
+                                graceEndsAt: string | null;
+                                request: {
+                                    bytes: number;
+                                    at: string;
+                                } | null;
+                            }[];
                         };
                     };
                 };
@@ -26490,6 +26689,2343 @@ export interface operations {
                                 sizeBytes: number;
                                 url: string;
                             }[];
+                        }[];
+                    };
+                };
+            };
+            /** @description Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    get__v1_storage_sharing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        shareableBytes: number;
+                        spareBytes: number;
+                        placesLeft: number;
+                        changesLeft: number;
+                        pool: {
+                            poolBytes: number;
+                            usedBytes: number;
+                            freeBytes: number;
+                            ownerUsedBytes: number;
+                        } | null;
+                        graceEndsAt: string | null;
+                        members: {
+                            userId: string;
+                            name: string;
+                            username: string;
+                            email: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            usedBytes: number;
+                            joinedAt: string;
+                            graceEndsAt: string | null;
+                            request: {
+                                bytes: number;
+                                at: string;
+                            } | null;
+                        }[];
+                        invites: {
+                            id: string;
+                            to: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            createdAt: string;
+                            expiresAt: string;
+                        }[];
+                        received: {
+                            ownerId: string;
+                            ownerName: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            poolFreeBytes: number | null;
+                            usedBytes: number;
+                            graceEndsAt: string | null;
+                            request: {
+                                bytes: number;
+                                at: string;
+                            } | null;
+                        }[];
+                        invitations: {
+                            id: string;
+                            ownerId: string;
+                            ownerName: string;
+                            ownerUsername: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            expiresAt: string;
+                        }[];
+                    };
+                };
+            };
+            /** @description Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    post__v1_storage_sharing_invites: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    to: string;
+                    /** @enum {string} */
+                    mode: "POOL" | "AMOUNT";
+                    amountBytes?: number;
+                    limitBytes?: number;
+                };
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        shareableBytes: number;
+                        spareBytes: number;
+                        placesLeft: number;
+                        changesLeft: number;
+                        pool: {
+                            poolBytes: number;
+                            usedBytes: number;
+                            freeBytes: number;
+                            ownerUsedBytes: number;
+                        } | null;
+                        graceEndsAt: string | null;
+                        members: {
+                            userId: string;
+                            name: string;
+                            username: string;
+                            email: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            usedBytes: number;
+                            joinedAt: string;
+                            graceEndsAt: string | null;
+                            request: {
+                                bytes: number;
+                                at: string;
+                            } | null;
+                        }[];
+                        invites: {
+                            id: string;
+                            to: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            createdAt: string;
+                            expiresAt: string;
+                        }[];
+                        received: {
+                            ownerId: string;
+                            ownerName: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            poolFreeBytes: number | null;
+                            usedBytes: number;
+                            graceEndsAt: string | null;
+                            request: {
+                                bytes: number;
+                                at: string;
+                            } | null;
+                        }[];
+                        invitations: {
+                            id: string;
+                            ownerId: string;
+                            ownerName: string;
+                            ownerUsername: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            expiresAt: string;
+                        }[];
+                    };
+                };
+            };
+            /** @description Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    delete__v1_storage_sharing_invites__id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        shareableBytes: number;
+                        spareBytes: number;
+                        placesLeft: number;
+                        changesLeft: number;
+                        pool: {
+                            poolBytes: number;
+                            usedBytes: number;
+                            freeBytes: number;
+                            ownerUsedBytes: number;
+                        } | null;
+                        graceEndsAt: string | null;
+                        members: {
+                            userId: string;
+                            name: string;
+                            username: string;
+                            email: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            usedBytes: number;
+                            joinedAt: string;
+                            graceEndsAt: string | null;
+                            request: {
+                                bytes: number;
+                                at: string;
+                            } | null;
+                        }[];
+                        invites: {
+                            id: string;
+                            to: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            createdAt: string;
+                            expiresAt: string;
+                        }[];
+                        received: {
+                            ownerId: string;
+                            ownerName: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            poolFreeBytes: number | null;
+                            usedBytes: number;
+                            graceEndsAt: string | null;
+                            request: {
+                                bytes: number;
+                                at: string;
+                            } | null;
+                        }[];
+                        invitations: {
+                            id: string;
+                            ownerId: string;
+                            ownerName: string;
+                            ownerUsername: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            expiresAt: string;
+                        }[];
+                    };
+                };
+            };
+            /** @description Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    post__v1_storage_sharing_invitations__id_accept: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        shareableBytes: number;
+                        spareBytes: number;
+                        placesLeft: number;
+                        changesLeft: number;
+                        pool: {
+                            poolBytes: number;
+                            usedBytes: number;
+                            freeBytes: number;
+                            ownerUsedBytes: number;
+                        } | null;
+                        graceEndsAt: string | null;
+                        members: {
+                            userId: string;
+                            name: string;
+                            username: string;
+                            email: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            usedBytes: number;
+                            joinedAt: string;
+                            graceEndsAt: string | null;
+                            request: {
+                                bytes: number;
+                                at: string;
+                            } | null;
+                        }[];
+                        invites: {
+                            id: string;
+                            to: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            createdAt: string;
+                            expiresAt: string;
+                        }[];
+                        received: {
+                            ownerId: string;
+                            ownerName: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            poolFreeBytes: number | null;
+                            usedBytes: number;
+                            graceEndsAt: string | null;
+                            request: {
+                                bytes: number;
+                                at: string;
+                            } | null;
+                        }[];
+                        invitations: {
+                            id: string;
+                            ownerId: string;
+                            ownerName: string;
+                            ownerUsername: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            expiresAt: string;
+                        }[];
+                    };
+                };
+            };
+            /** @description Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    post__v1_storage_sharing_invitations__id_decline: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        shareableBytes: number;
+                        spareBytes: number;
+                        placesLeft: number;
+                        changesLeft: number;
+                        pool: {
+                            poolBytes: number;
+                            usedBytes: number;
+                            freeBytes: number;
+                            ownerUsedBytes: number;
+                        } | null;
+                        graceEndsAt: string | null;
+                        members: {
+                            userId: string;
+                            name: string;
+                            username: string;
+                            email: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            usedBytes: number;
+                            joinedAt: string;
+                            graceEndsAt: string | null;
+                            request: {
+                                bytes: number;
+                                at: string;
+                            } | null;
+                        }[];
+                        invites: {
+                            id: string;
+                            to: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            createdAt: string;
+                            expiresAt: string;
+                        }[];
+                        received: {
+                            ownerId: string;
+                            ownerName: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            poolFreeBytes: number | null;
+                            usedBytes: number;
+                            graceEndsAt: string | null;
+                            request: {
+                                bytes: number;
+                                at: string;
+                            } | null;
+                        }[];
+                        invitations: {
+                            id: string;
+                            ownerId: string;
+                            ownerName: string;
+                            ownerUsername: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            expiresAt: string;
+                        }[];
+                    };
+                };
+            };
+            /** @description Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    delete__v1_storage_sharing_members__userId: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        shareableBytes: number;
+                        spareBytes: number;
+                        placesLeft: number;
+                        changesLeft: number;
+                        pool: {
+                            poolBytes: number;
+                            usedBytes: number;
+                            freeBytes: number;
+                            ownerUsedBytes: number;
+                        } | null;
+                        graceEndsAt: string | null;
+                        members: {
+                            userId: string;
+                            name: string;
+                            username: string;
+                            email: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            usedBytes: number;
+                            joinedAt: string;
+                            graceEndsAt: string | null;
+                            request: {
+                                bytes: number;
+                                at: string;
+                            } | null;
+                        }[];
+                        invites: {
+                            id: string;
+                            to: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            createdAt: string;
+                            expiresAt: string;
+                        }[];
+                        received: {
+                            ownerId: string;
+                            ownerName: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            poolFreeBytes: number | null;
+                            usedBytes: number;
+                            graceEndsAt: string | null;
+                            request: {
+                                bytes: number;
+                                at: string;
+                            } | null;
+                        }[];
+                        invitations: {
+                            id: string;
+                            ownerId: string;
+                            ownerName: string;
+                            ownerUsername: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            expiresAt: string;
+                        }[];
+                    };
+                };
+            };
+            /** @description Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    patch__v1_storage_sharing_members__userId: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    mode: "POOL" | "AMOUNT";
+                    amountBytes?: number;
+                    limitBytes?: number | null;
+                };
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        shareableBytes: number;
+                        spareBytes: number;
+                        placesLeft: number;
+                        changesLeft: number;
+                        pool: {
+                            poolBytes: number;
+                            usedBytes: number;
+                            freeBytes: number;
+                            ownerUsedBytes: number;
+                        } | null;
+                        graceEndsAt: string | null;
+                        members: {
+                            userId: string;
+                            name: string;
+                            username: string;
+                            email: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            usedBytes: number;
+                            joinedAt: string;
+                            graceEndsAt: string | null;
+                            request: {
+                                bytes: number;
+                                at: string;
+                            } | null;
+                        }[];
+                        invites: {
+                            id: string;
+                            to: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            createdAt: string;
+                            expiresAt: string;
+                        }[];
+                        received: {
+                            ownerId: string;
+                            ownerName: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            poolFreeBytes: number | null;
+                            usedBytes: number;
+                            graceEndsAt: string | null;
+                            request: {
+                                bytes: number;
+                                at: string;
+                            } | null;
+                        }[];
+                        invitations: {
+                            id: string;
+                            ownerId: string;
+                            ownerName: string;
+                            ownerUsername: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            expiresAt: string;
+                        }[];
+                    };
+                };
+            };
+            /** @description Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    post__v1_storage_sharing_members__userId_request: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    give: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        shareableBytes: number;
+                        spareBytes: number;
+                        placesLeft: number;
+                        changesLeft: number;
+                        pool: {
+                            poolBytes: number;
+                            usedBytes: number;
+                            freeBytes: number;
+                            ownerUsedBytes: number;
+                        } | null;
+                        graceEndsAt: string | null;
+                        members: {
+                            userId: string;
+                            name: string;
+                            username: string;
+                            email: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            usedBytes: number;
+                            joinedAt: string;
+                            graceEndsAt: string | null;
+                            request: {
+                                bytes: number;
+                                at: string;
+                            } | null;
+                        }[];
+                        invites: {
+                            id: string;
+                            to: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            createdAt: string;
+                            expiresAt: string;
+                        }[];
+                        received: {
+                            ownerId: string;
+                            ownerName: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            poolFreeBytes: number | null;
+                            usedBytes: number;
+                            graceEndsAt: string | null;
+                            request: {
+                                bytes: number;
+                                at: string;
+                            } | null;
+                        }[];
+                        invitations: {
+                            id: string;
+                            ownerId: string;
+                            ownerName: string;
+                            ownerUsername: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            expiresAt: string;
+                        }[];
+                    };
+                };
+            };
+            /** @description Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    post__v1_storage_sharing_groups__ownerId_leave: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ownerId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        shareableBytes: number;
+                        spareBytes: number;
+                        placesLeft: number;
+                        changesLeft: number;
+                        pool: {
+                            poolBytes: number;
+                            usedBytes: number;
+                            freeBytes: number;
+                            ownerUsedBytes: number;
+                        } | null;
+                        graceEndsAt: string | null;
+                        members: {
+                            userId: string;
+                            name: string;
+                            username: string;
+                            email: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            usedBytes: number;
+                            joinedAt: string;
+                            graceEndsAt: string | null;
+                            request: {
+                                bytes: number;
+                                at: string;
+                            } | null;
+                        }[];
+                        invites: {
+                            id: string;
+                            to: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            createdAt: string;
+                            expiresAt: string;
+                        }[];
+                        received: {
+                            ownerId: string;
+                            ownerName: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            poolFreeBytes: number | null;
+                            usedBytes: number;
+                            graceEndsAt: string | null;
+                            request: {
+                                bytes: number;
+                                at: string;
+                            } | null;
+                        }[];
+                        invitations: {
+                            id: string;
+                            ownerId: string;
+                            ownerName: string;
+                            ownerUsername: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            expiresAt: string;
+                        }[];
+                    };
+                };
+            };
+            /** @description Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            code: string;
+                            message: string;
+                            requestId: string;
+                            details?: unknown;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    post__v1_storage_sharing_groups__ownerId_ask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ownerId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    bytes: number;
+                };
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        shareableBytes: number;
+                        spareBytes: number;
+                        placesLeft: number;
+                        changesLeft: number;
+                        pool: {
+                            poolBytes: number;
+                            usedBytes: number;
+                            freeBytes: number;
+                            ownerUsedBytes: number;
+                        } | null;
+                        graceEndsAt: string | null;
+                        members: {
+                            userId: string;
+                            name: string;
+                            username: string;
+                            email: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            usedBytes: number;
+                            joinedAt: string;
+                            graceEndsAt: string | null;
+                            request: {
+                                bytes: number;
+                                at: string;
+                            } | null;
+                        }[];
+                        invites: {
+                            id: string;
+                            to: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            createdAt: string;
+                            expiresAt: string;
+                        }[];
+                        received: {
+                            ownerId: string;
+                            ownerName: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            poolFreeBytes: number | null;
+                            usedBytes: number;
+                            graceEndsAt: string | null;
+                            request: {
+                                bytes: number;
+                                at: string;
+                            } | null;
+                        }[];
+                        invitations: {
+                            id: string;
+                            ownerId: string;
+                            ownerName: string;
+                            ownerUsername: string;
+                            /** @enum {string} */
+                            mode: "POOL" | "AMOUNT";
+                            amountBytes: number | null;
+                            limitBytes: number | null;
+                            expiresAt: string;
                         }[];
                     };
                 };

@@ -83,6 +83,7 @@ import { MigrationSettings } from '../components/migration-settings';
 import { EmailSettings } from '../components/email-settings';
 import { BillingPlans, planLabel, useBillingSubscription } from '../components/billing-plans';
 import { LifetimeCard } from '../components/lifetime-deal';
+import { SharedStorageSection } from '../components/shared-storage';
 import { BillingSettings } from '../components/billing-settings';
 import { SettingsTabs, type SettingsTab } from './settings-tabs';
 import { useAccountAppearance } from '../lib/appearance';
@@ -2178,29 +2179,35 @@ function Workspace() {
           )}
           {section === 'Storage' && !searching && (
             <div className="storage-page">
-              <Card className="panel capacity">
-                <Badge tone="accent">
-                  {planLabel(billing.data?.planId)}
-                </Badge>
-                <p className="storage-amount">
-                  <strong>{bytes(usage.usedBytes)}</strong>
-                  <span>of {bytes(usage.quotaBytes)} used</span>
-                </p>
-                <Progress
-                  value={usage.usedBytes + usage.reservedBytes}
-                  max={usage.quotaBytes}
-                  aria-label="Storage used"
-                />
-                <div className="storage-breakdown">
-                  <span>{bytes(usage.usedBytes)} stored</span>
-                  <span>{bytes(usage.reservedBytes)} uploading</span>
-                  <span>{bytes(usage.availableBytes)} available</span>
-                </div>
-                <p className="muted">
-                  Storage includes current files, version history, backups, trash, and content
-                  retained for sent transfers. Permanently deleting unused files frees up space.
-                </p>
-              </Card>
+              <SharedStorageSection
+                api={api}
+                usage={usage}
+                plan={planLabel(billing.data?.planId)}
+                you={{ name: user?.displayName || user?.username || '', email: user?.email ?? '' }}
+                capacity={
+                  <Card className="panel capacity">
+                    <Badge tone="accent">{planLabel(billing.data?.planId)}</Badge>
+                    <p className="storage-amount">
+                      <strong>{bytes(usage.usedBytes)}</strong>
+                      <span>of {bytes(usage.quotaBytes)} used</span>
+                    </p>
+                    <Progress
+                      value={usage.usedBytes + usage.reservedBytes}
+                      max={usage.quotaBytes}
+                      aria-label="Storage used"
+                    />
+                    <div className="storage-breakdown">
+                      <span>{bytes(usage.usedBytes)} stored</span>
+                      <span>{bytes(usage.reservedBytes)} uploading</span>
+                      <span>{bytes(usage.availableBytes)} available</span>
+                    </div>
+                    <p className="muted">
+                      Storage includes current files, version history, backups, trash, and content
+                      retained for sent transfers. Permanently deleting unused files frees up space.
+                    </p>
+                  </Card>
+                }
+              />
               {billingOn ? (
                 <BillingPlans api={api} />
               ) : (
