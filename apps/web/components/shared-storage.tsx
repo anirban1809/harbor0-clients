@@ -278,6 +278,8 @@ type LegendItem = {
   label: string;
   value: string;
   kind?: 'own' | 'free';
+  /** Puts the amount first, for entries that read as a phrase: "10 GB to Dev". */
+  lead?: boolean;
 };
 function Meter({
   segments,
@@ -293,7 +295,9 @@ function Meter({
       <div
         className="share-meter"
         role="img"
-        aria-label={legend.map((l) => `${l.label} ${l.value}`).join(', ')}
+        aria-label={legend
+          .map((l) => (l.lead ? `${l.value} ${l.label}` : `${l.label} ${l.value}`))
+          .join(', ')}
       >
         {segments
           .filter((s) => s.bytes > 0)
@@ -305,7 +309,15 @@ function Meter({
         {legend.map((l) => (
           <span key={l.key} className={l.color}>
             <i data-kind={l.kind} />
-            {l.label} <b>{l.value}</b>
+            {l.lead ? (
+              <>
+                <b>{l.value}</b> {l.label}
+              </>
+            ) : (
+              <>
+                {l.label} <b>{l.value}</b>
+              </>
+            )}
           </span>
         ))}
         <span className="share-legend-total">{total}</span>
@@ -335,14 +347,13 @@ function OwnerMeter({
     const kept = m.mode === 'AMOUNT' ? Math.max(0, (m.amountBytes ?? 0) - m.usedBytes) : 0;
     segments.push({ key: m.userId, color, bytes: m.usedBytes });
     if (kept) segments.push({ key: `${m.userId}-kept`, color, bytes: kept, kind: 'set-aside' });
+    // A set amount is what was given; someone in the pool has what they've used of it.
     legend.push({
       key: m.userId,
       color,
-      label: first(m.name),
-      value:
-        m.mode === 'AMOUNT'
-          ? `${shareSize(m.usedBytes)} of ${shareSize(m.amountBytes ?? 0)}`
-          : shareSize(m.usedBytes),
+      label: `to ${first(m.name)}`,
+      value: shareSize(m.mode === 'AMOUNT' ? (m.amountBytes ?? 0) : m.usedBytes),
+      lead: true,
     });
   });
   const free = data.pool ? data.pool.freeBytes : usage.availableBytes;
@@ -388,8 +399,8 @@ function MemberMeter({
   foot: ReactNode;
 }) {
   // One part of the bar for each place the account's space comes from, its own first, each
-  // as wide as the space it gives, filled as far as it is used. Every legend entry reads
-  // "used of size", since the account's own storage fills before any of the others.
+  // as wide as the space it gives, filled as far as it is used. The legend gives the account's
+  // own use, then how much each owner shares: "10 GB from Dev".
   const own = ownStorage(usage, data.received);
   const ownUsed = Math.max(0, usage.usedBytes - data.received.reduce((n, r) => n + r.usedBytes, 0));
   const segments: Segment[] = [
@@ -421,8 +432,9 @@ function MemberMeter({
     legend.push({
       key: r.ownerId,
       color,
-      label: `${r.mode === 'POOL' && !r.graceEndsAt ? 'Pool from' : 'From'} ${first(r.ownerName)}`,
-      value: `${shareSize(r.usedBytes)} of ${shareSize(size)}`,
+      label: `${r.mode === 'POOL' && !r.graceEndsAt ? 'pool from' : 'from'} ${first(r.ownerName)}`,
+      value: shareSize(size),
+      lead: true,
     });
   });
   const total = segments.reduce((n, s) => n + s.bytes, 0);
